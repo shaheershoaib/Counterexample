@@ -1,0 +1,15 @@
+.build/
+.swiftpm/
+.DS_Store
+*.xcuserstate
+DerivedData/
+dist/
+graphify-out/
+.env*
+*.pem
+*.p12
+Recordings/
+Transcripts/
+*.m4a
+*.wav
+*.log

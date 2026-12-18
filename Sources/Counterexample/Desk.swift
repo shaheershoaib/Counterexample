@@ -1,0 +1,272 @@
+import SwiftUI
+import Engine
+import UniformTypeIdentifiers
+
+@MainActor
+final class Desk: ObservableObject {
+    @Published var meeting = Meeting()
+    @Published var example = false
+    @Published var paused = false
+    @Published var client: String?
+    @Published var appointment: Appointment?
+    @Published var choices: [Appointment] = []
+    @Published var projects: [String] = []
+    @Published var project: String?
+    @Published var localRoot: URL?
+    var repositories: [String] = []
+    @Published var contextNote = ""
+    @Published var checking = false
+    @Published var fetching = false
+    @Published var ended = false
+    @Published var feedback = ""
+    var detector = CallDetector()
+    var contextID = UUID()
+    var calendarID = UUID()
+    var calendarTask: Task<Void,Never>?
+    var sourceTask: Task<Void,Never>?
+    var manualSources: [(String,String)] = []
+    var foundSources: [(String,String)] = []
+    var holdContext = false
+    var replaying = false
+    var callStart = Date()
+    var absentSince: Date?
+    private var revision = UUID()
+    @Published var expanded = false
+    @Published var pane = Pane.evidence
+    @Published var pinned = true
+    @Published var draft = ""
+    @Published var alternative: String?
+    @Published var refining = false
+    @Published var showAlternative = false
+    @Published var note = ""
+    @Published var modelStatus = ""
+    @Published var indexing = false
+    @Published var sourceNames: [String] = []
+    @Published var input: AudioSource = .system
+    @Published var modal: Sheet?
+    let audio = Listening()
+    private var generation: Task<Void, Never>?
+    private var importer: Task<Void, Never>?
+    private var session = UUID()
+
+    enum Sheet: String, Identifiable {
+        case sources, replay, listen
+        var id: String { rawValue }
+    }
+    enum Pane: String, CaseIterable {
+        case evidence = "Evidence", transcript = "Transcript", saved = "Saved"
+    }
+    var wording: String {
+        if showAlternative, let alternative { return alternative }
+        return meeting.cue?.question ?? ""
+    }
+
+    func reset(sample: Bool = false, switching: Bool = false) {
+        if !switching { detector.ignoreCurrent() }
+        cancelLookups()
+        client = nil
+        appointment = nil
+        choices = []
+        project = nil
+        contextNote = ""
+        feedback = ""
+        ended = false
+        manualSources = []
+        foundSources = []
+        holdContext = false
+        replaying = false
+        callStart = Date()
+        revision = UUID()
+        audio.stop(keepLast: false)
+        audio.problem = nil
+        generation?.cancel()
+        importer?.cancel()
+        session = UUID()
+        meeting = sample ? .example() : Meeting()
+        example = sample
+        expanded = false
+        pane = .evidence
+        indexing = false
+        sourceNames = []
+        note = ""
+        draft = ""
+        modal = nil
+        refresh()
+    }
+
+    func submit() {
+        if ended { let typed = draft; reset(); draft = typed }
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = draft
+        draft = ""
+        hear(text, force: true)
+    }
+
+    func hear(_ text: String, force: Bool = false) {
+        let old = meeting.cue?.id
+        meeting.hear(text, force: force)
+        inferProject(from:text)
+        if meeting.cue?.id != old { refresh() }
+    }
+
+    func advance() {
+        let old = meeting.cue?.id
+        meeting.advance()
+        if meeting.pending.isEmpty && !example { replaying = false }
+        if meeting.cue?.id != old { refresh() }
+    }
+
+    func show(_ tab: Pane) {
+        if expanded && pane == tab { expanded = false }
+        else { pane = tab; expanded = true }
+    }
+
+    func refresh() {
+        generation?.cancel()
+        showAlternative = false
+        alternative = nil
+        modelStatus = ""
+        refining = false
+        guard let cue = meeting.cue else { return }
+        guard OnDevice.ready else {
+            modelStatus = "Local rules only. Apple Intelligence is unavailable."
+            return
+        }
+        refining = true
+        let context = meeting.context
+        let mode = meeting.mode
+        generation = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+                let response = try await OnDevice.question(cue: cue, context: context, mode: mode)
+                guard !Task.isCancelled, let self, self.meeting.cue?.id == cue.id else { return }
+                self.refining = false
+                if let response, response != cue.question { self.alternative = response }
+                else { self.modelStatus = "No alternate wording this time." }
+            } catch {
+                guard !Task.isCancelled, self?.meeting.cue?.id == cue.id else { return }
+                self?.refining = false
+                self?.modelStatus = "Local model didn’t return a question. Showing the quick check."
+            }
+        }
+    }
+
+    func begin() {
+        if example || ended { reset() }
+        modal = nil
+        audio.onTurn = { [weak self] in self?.hear($0) }
+        audio.start(input)
+    }
+
+    func copy(_ value: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        notify("Copied")
+    }
+
+    func notify(_ text: String) {
+        note = text
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if note == text { note = "" }
+        }
+    }
+
+    // Read only explicitly selected regular files, with a bound on total work.
+    func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.title = "Add reference material"
+        panel.message = "Select UTF-8 notes, CSV exports or source files. Up to 1 MB per file. Avoid sensitive data."
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.plainText, .sourceCode, .commaSeparatedText, .json, .text]
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        guard urls.count <= 12 else { audio.problem = "Choose up to 12 files at once."; return }
+        let current = session
+        indexing = true
+        importer = Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                urls.compactMap { url -> (String, String)? in
+                    guard !url.lastPathComponent.hasPrefix("."),
+                          let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                          info.isRegularFile == true, info.isSymbolicLink == false,
+                          let size = info.fileSize, size > 0, size <= 1_000_000,
+                          let content = try? String(contentsOf: url, encoding: .utf8),
+                          !content.utf8.contains(0) else { return nil }
+                    return (url.lastPathComponent, content)
+                }
+            }.value
+            guard session == current else { return }
+            await attach(result, requested: urls.count)
+        }
+    }
+
+    func addNote(_ text: String, name: String) {
+        indexing = true
+        importer = Task { await attach([(name, text)], requested: 1) }
+    }
+
+    private func attach(_ files: [(String,String)], requested: Int) async {
+        let existing = manualSources.count
+        var count = manualSources.reduce(0) { $0 + $1.1.components(separatedBy:"\n").count }
+        for (name, text) in files {
+            let lines = text.components(separatedBy:"\n").count
+            guard !manualSources.contains(where: { $0.0 == name }), text.utf8.count <= 1_000_000,
+                  lines + count <= 12_000, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { continue }
+            manualSources.append((name,text))
+            count += lines
+        }
+        let added = manualSources.count - existing
+        if added > 0 {
+            expanded = true
+            pane = .evidence
+            notify("Added \(added)")
+        }
+        if added != requested { audio.problem = "Use unique names and readable text up to 1 MB each and 12,000 lines total." }
+        rebuild()
+    }
+
+    func rebuild() {
+        let token = UUID()
+        revision = token
+        let files = manualSources + foundSources
+        sourceNames = files.map(\.0)
+        indexing = !files.isEmpty
+        if files.isEmpty {
+            install(Coach())
+            return
+        }
+        Task {
+            let result = await Task.detached(priority:.userInitiated) {
+                var coach = Coach()
+                for (name,file) in files {
+                    guard coach.items.count < 12000 else { break }
+                    let body = file.components(separatedBy:"\n").prefix(12000-coach.items.count).joined(separator:"\n")
+                    coach.add(body,source:name)
+                }
+                return coach
+            }.value
+            guard revision == token else { return }
+            install(result)
+        }
+    }
+
+    private func install(_ coach: Coach) {
+        indexing = false
+        meeting.coach = coach
+        if meeting.cue != nil { meeting.reconsider(); refresh() }
+    }
+
+    func clearSources() {
+        cancelLookups()
+        importer?.cancel()
+        session = UUID()
+        project = nil
+        manualSources = []
+        foundSources = []
+        feedback = ""
+        contextNote = "Automatic sources off for this meeting"
+        holdContext = true
+        rebuild()
+    }
+}

@@ -1,0 +1,307 @@
+import AppKit
+import SwiftUI
+import Engine
+import ServiceManagement
+
+private struct FloatWindow: NSViewRepresentable {
+    var pin: Bool
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            window.level = pin ? .floating : .normal
+            window.collectionBehavior = pin ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.managed]
+            window.isMovableByWindowBackground = true
+        }
+    }
+}
+
+struct Workspace: View {
+    @ObservedObject var desk: Desk
+    @State private var confirmReset = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var ink: Color {
+        scheme == .dark ? Color(red: 0.5, green: 0.88, blue: 0.77) : Color(red: 0.02, green: 0.38, blue: 0.33)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if !desk.example { MeetingBar(desk:desk,ink:ink) }
+            Focus(desk: desk, audio: desk.audio, ink: ink)
+            Divider()
+            if desk.expanded {
+                Details(desk: desk)
+                Divider()
+            }
+            Controls(desk: desk, audio: desk.audio)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: 464)
+        .background(FloatWindow(pin: desk.pinned))
+        .tint(ink)
+        .sheet(item: $desk.modal) { kind in EntrySheet(desk: desk, kind: kind) }
+        .confirmationDialog("End this meeting?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("End and clear", role: .destructive) { desk.reset() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Listening will stop. The transcript, sources and saved questions will be cleared. Copy any questions you want to keep first.") }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: desk.expanded)
+        .fixedSize(horizontal:false,vertical:true)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "quote.bubble.fill").font(.system(size: 19)).foregroundStyle(ink)
+            if desk.example {
+                Text("Practice call").font(.headline)
+                Text("Example").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            } else {
+                Picker("Meeting mode", selection: $desk.meeting.mode) {
+                    ForEach(Mode.allCases, id: \.self) { mode in Text(mode.rawValue) }
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 168)
+                .onChange(of: desk.meeting.mode) {
+                    if desk.meeting.cue != nil { desk.meeting.reconsider(); desk.refresh() }
+                }
+            }
+            Spacer()
+            if !desk.note.isEmpty { Text(desk.note).font(.caption).foregroundStyle(ink).lineLimit(1) }
+            Button {
+                desk.pinned.toggle()
+            } label: {
+                Image(systemName: desk.pinned ? "pin.fill" : "pin").foregroundStyle(desk.pinned ? ink : .secondary)
+            }.buttonStyle(.borderless).help(desk.pinned ? "Unpin window" : "Keep on top")
+                .accessibilityLabel(desk.pinned ? "Unpin window" : "Keep on top")
+            if desk.example {
+                Button("New meeting") { desk.reset() }
+                    .keyboardShortcut("n", modifiers: .command)
+            } else {
+                Menu {
+                    Button(desk.paused ? "Resume call detection" : "Pause call detection") { desk.toggleDetection() }
+                    Button("Check calendar now") { desk.checkCalendar() }.disabled(desk.checking || desk.replaying || desk.ended)
+                    Button(desk.localRoot == nil ? "Include local projects…" : "Disconnect local projects") { desk.chooseFolder() }
+                    Toggle("Open at login",isOn:Binding(get: { SMAppService.mainApp.status == .enabled },set:{ _ in desk.toggleLogin() }))
+                    Divider()
+                    Button("Add sources…") { desk.modal = .sources }.disabled(desk.indexing)
+                    Button("Replay transcript…") { desk.modal = .replay }
+                    Button("Saved questions") { desk.show(.saved) }
+                    if desk.meeting.history.isEmpty && desk.sourceNames.isEmpty && desk.audio.status == nil {
+                        Button("Try a practice call") { desk.reset(sample: true) }
+                    }
+                    Divider()
+                    Button("End and clear…", role: .destructive) { confirmReset = true }
+                        .keyboardShortcut("n", modifiers: .command)
+                    Button("Quit Counterexample") { NSApp.terminate(nil) }.keyboardShortcut("q",modifiers:.command)
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("Meeting options")
+            }
+        }.padding(.horizontal, 18).frame(height: 50)
+    }
+}
+
+private struct MeetingBar: View {
+    @ObservedObject var desk: Desk
+    let ink: Color
+    var body: some View {
+        VStack(alignment:.leading,spacing:7) {
+            HStack(spacing:8) {
+                Image(systemName:desk.paused ? "pause.circle" : desk.client == nil ? "waveform" : "phone.fill")
+                    .foregroundStyle(ink)
+                Text(desk.ended ? "Call ended" : desk.replaying ? "Transcript replay" :
+                        desk.paused ? "Detection paused" : desk.client.map { "Call in " + $0 } ?? "Watching for calls")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                if desk.fetching || desk.checking { ProgressView().controlSize(.small) }
+                Menu {
+                    Button("Use conversation only") { desk.selectProject(nil) }
+                    Divider()
+                    ForEach(desk.projects,id:\.self) { name in
+                        Button(name) { desk.selectProject(name) }
+                    }
+                    if desk.projects.isEmpty { Text("No projects found") }
+                } label: {
+                    Label(desk.project ?? "Project",systemImage:"folder")
+                        .lineLimit(1).truncationMode(.middle)
+                }.fixedSize(horizontal:false,vertical:true).frame(maxWidth:185,alignment:.trailing)
+                    .disabled(desk.ended || desk.replaying)
+                    .help("Choose a project or turn off automatic sources")
+                    .accessibilityLabel("Project")
+            }
+            if let event = desk.appointment {
+                Text(event.title).font(.headline).lineLimit(2)
+            }
+            if !desk.choices.isEmpty {
+                Menu("Choose meeting") {
+                    ForEach(desk.choices.indices,id:\.self) { i in
+                        let event = desk.choices[i]
+                        Button(event.title + " · " + event.start.formatted(date:.omitted,time:.shortened)) { desk.selectEvent(event) }
+                    }
+                }.fixedSize()
+            }
+            if desk.checking || desk.fetching || !desk.contextNote.isEmpty {
+                Text(desk.checking ? "Checking your calendar…" : desk.fetching ? "Finding related work…" :
+                    desk.contextNote + " · " + String(desk.foundSources.count) + " sources")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !desk.feedback.isEmpty { Text(desk.feedback).font(.caption).foregroundStyle(.secondary) }
+        }.padding(.horizontal,18).padding(.vertical,10)
+    }
+}
+
+private struct Focus: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var audio: Listening
+    let ink: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let cue = desk.meeting.cue {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: "waveform").foregroundStyle(ink)
+                    Text(cue.trigger).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                        .help(cue.trigger).textSelection(.enabled)
+                }.font(.callout)
+                Text(desk.wording)
+                    .font(.system(size: 22, weight: .medium, design: .serif))
+                    .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                if let hit = cue.hits.first {
+                    Button { desk.show(.evidence) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Image(systemName: "doc.text.magnifyingglass").foregroundStyle(ink)
+                            Text(hit.text).lineLimit(3).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.down").font(.caption)
+                                .rotationEffect(.degrees(desk.expanded && desk.pane == .evidence ? 180 : 0))
+                        }.font(.callout).padding(10)
+                            .background(ink.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                    }.buttonStyle(.plain).accessibilityLabel("Show evidence. " + hit.text)
+                } else {
+                    Label(desk.meeting.coach.items.isEmpty ? "Question based on the conversation" : "No matching source. Check with the speaker.", systemImage: "bubble.left")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 12) {
+                    if desk.refining {
+                        ProgressView().controlSize(.small)
+                        Text("Thinking on device").font(.caption).foregroundStyle(.secondary)
+                    } else if desk.alternative != nil {
+                        Button { desk.showAlternative.toggle() } label: {
+                            Label(desk.showAlternative ? "Quick question" : "AI wording", systemImage: desk.showAlternative ? "arrow.uturn.backward" : "sparkles")
+                        }.buttonStyle(.borderless)
+                    } else {
+                        Text(cue.kind).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { desk.copy(desk.wording) } label: { Image(systemName: "doc.on.doc") }
+                        .buttonStyle(.borderless).accessibilityLabel("Copy question").help("Copy question")
+                    let saved = desk.meeting.saved.contains(desk.wording)
+                    Button {
+                        if saved { desk.meeting.unsave(desk.wording) }
+                        else { desk.meeting.save(desk.wording); desk.notify("Saved") }
+                    } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark") }
+                        .buttonStyle(.borderless).accessibilityLabel(saved ? "Unsave question" : "Save question")
+                        .help(saved ? "Remove from saved questions" : "Save for this meeting")
+                    Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
+                }
+            } else {
+                if audio.status == nil && desk.meeting.history.isEmpty {
+                    Text(desk.client != nil || desk.appointment != nil ? "Ready when you are" : "Start a conversation")
+                        .font(.system(size: 23, weight: .medium))
+                    Text(desk.client != nil || desk.appointment != nil
+                         ? "Audio is off. With everyone’s consent, choose Listen for live questions or type a comment below."
+                         : desk.paused ? "Detection is paused. Type what someone said or choose Listen to start manually."
+                         : "I’ll check your calendar when a call starts. Choose Listen for live questions, or type a comment here.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Check calendar") { desk.checkCalendar() }.disabled(desk.checking || desk.ended)
+                        Button("Add sources…") { desk.modal = .sources }.disabled(desk.indexing)
+                        Button("Replay transcript…") { desk.modal = .replay }
+                    }
+                    Label("Close this window anytime. Click the speech bubble in the menu bar to bring it back.",systemImage:"quote.bubble.fill")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                } else {
+                    Text(audio.status == nil ? "No open question" : "Listening for a question")
+                        .font(.system(size: 21, weight: .medium, design: .serif))
+                    Text(desk.meeting.history.last ?? "Speak or play meeting audio to begin.")
+                        .foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
+                    if !desk.meeting.history.isEmpty {
+                        Button("Suggest a question") { desk.meeting.reconsider(); desk.refresh() }
+                    }
+                }
+            }
+            if !audio.partial.isEmpty {
+                Text(audio.partial).lineLimit(2).foregroundStyle(.secondary).font(.caption)
+            }
+            HStack(spacing: 16) {
+                Button {
+                    desk.show(.evidence)
+                } label: {
+                    Label("Evidence \(desk.meeting.cue?.hits.count ?? 0)", systemImage: "text.book.closed")
+                }
+                Button { desk.show(.transcript) } label: { Label("Transcript", systemImage: "text.alignleft") }
+                Button { desk.show(.saved) } label: { Label("Saved \(desk.meeting.saved.count)", systemImage: "bookmark") }
+                Spacer()
+                if desk.expanded {
+                    Button { desk.expanded = false } label: { Image(systemName: "chevron.up") }
+                        .accessibilityLabel("Collapse")
+                }
+            }.font(.callout).buttonStyle(.borderless)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .textBackgroundColor))
+    }
+}
+
+private struct Controls: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var audio: Listening
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let error = audio.problem {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text(error).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button { audio.problem = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("Dismiss error")
+                }
+            }
+            if desk.ended {
+                Button("Start fresh") { desk.reset() }.buttonStyle(.borderedProminent)
+            } else if desk.example || !desk.meeting.pending.isEmpty {
+                HStack {
+                    let position = desk.meeting.replayPosition
+                    Text(desk.example ? "Sample replay" : "Transcript replay").font(.callout.weight(.medium))
+                    Text("\(position) / \(position + desk.meeting.pending.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Spacer()
+                    if !desk.example {
+                        Button("End replay") { desk.meeting.stopReplay(); desk.replaying = false }
+                            .help("Discard unrevealed turns and return to meeting input")
+                    }
+                    if desk.meeting.pending.isEmpty {
+                        Button("Replay again") { desk.reset(sample: true) }
+                    } else {
+                        Button("Next turn") { desk.advance() }.buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.rightArrow, modifiers: .command)
+                    }
+                }
+            } else {
+                HStack(spacing: 9) {
+                    if let status = audio.status {
+                        Button { audio.stop() } label: { Label("Stop", systemImage: "stop.fill") }.tint(.red).buttonStyle(.borderedProminent)
+                        Text(status).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    } else {
+                        Button { desk.modal = .listen } label: { Label("Listen", systemImage: "waveform") }.buttonStyle(.borderedProminent)
+                    }
+                    TextField("Type a comment or objection", text: $desk.draft)
+                        .textFieldStyle(.roundedBorder).onSubmit { desk.submit() }
+                    Button { desk.submit() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                        .buttonStyle(.borderless).disabled(desk.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityLabel("Analyze comment")
+                }
+            }
+        }.padding(.horizontal, 18).padding(.vertical, 13)
+    }
+}
