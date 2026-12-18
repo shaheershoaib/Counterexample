@@ -1,0 +1,13 @@
+Counterexample
+Copyright 2026 Shaheer Shoaib
+
+Shaheer Shoaib licenses his original contributions to Counterexample under
+the Apache License, Version 2.0. This grant covers those contributions
+in every revision of this repository, including commits that predate this
+notice and carry an earlier proprietary notice. See LICENSE for the terms.
+
+Third-party works remain under their respective licenses. The macOS
+application includes FluidAudio under the Apache License, Version 2.0,
+and the LS-EEND speaker model under the MIT License, copyright 2023
+Audio-WestlakeU. See FluidAudio-LICENSE and Speakers-LICENSE in the
+application resources.
