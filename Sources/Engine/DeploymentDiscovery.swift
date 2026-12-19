@@ -136,7 +136,7 @@ public struct DeploymentDiscovery: Sendable {
         let duplicates = manual != nil && Dictionary(grouping:found,by:\.provider).values.contains { Set($0.map(\.key)).count > 1 }
         // A retained backend may share a project name with the frontend being moved.
         let retained = migration && text.contains(#/ (?:frontends?|ui|websites?) /#) &&
-            text.contains(#/ (?:keep(?:ing)? (?:the )?backends?|backends?(?: and \w+)? (?:stay|stays|remain|remains|will stay)) on railway /#)
+            text.contains(#/ (?:(?:keep|keeping|leave|leaving|retain|retaining) (?:the )?backends?|backends?(?: and \w+)? (?:stay|stays|remain|remains|will stay)) on railway /#)
         let candidates = duplicates ? [] : found.filter { !retained || $0.provider != .railway }
         let others = explicit ? [] : rows.filter { !matches($0) }
         let count = Set(candidates.map(\.key)).count

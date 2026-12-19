@@ -124,16 +124,13 @@ public struct Coach {
     }
 
     public static func canUse(_ result: Reply, for exchange: Meeting.Exchange) -> Bool {
-        guard !exchange.resolved else { return false }
+        guard !exchange.resolved else { return result.resolved && result.question == nil }
         if result.resolved, let text = exchange.reply?.lowercased(),
            uncertain(text) || exchange.kind == "Hosting migration" { return false }
         if exchange.kind == "Prototype estimate" {
             // A claim about the environment alone cannot establish production parity.
             if result.resolved {
-                guard let answer = exchange.reply?.lowercased() else { return false }
-                return answer.contains(#/\b(verified|tested|validated|passed)\b/#) &&
-                    answer.contains(#/\b(production|live|real) (api|endpoint|save|workflow|path)\b/#) &&
-                    answer.contains("permission") && answer.contains("existing record") && ciPassed(answer)
+                return DeliveryEvidence(exchange).complete
             }
             guard let question = result.question?.lowercased() else { return false }
             // Preserve a narrower check when the answer has already established API reuse.
@@ -154,11 +151,35 @@ public struct Coach {
     }
 
     static func uncertain(_ text: String) -> Bool {
-        text.range(of:#"\b(not|never|no real|failed|failing|pending|incomplete|still running|would|might|could|if|will|plan|mock(ed)?|untested|cannot|\w+n['’]t)\b"#,options:.regularExpression) != nil
+        text.range(of:#"\b(not|never|no real|skipped|skip|need to|without testing|failed|failing|pending|incomplete|still running|would|might|could|if|will|plan|mock(ed)?|untested|cannot|\w+n['’]t)\b"#,options:.regularExpression) != nil
     }
 
-    private static func ciPassed(_ text: String) -> Bool {
-        !uncertain(text) && text.contains(#/\b(?:(?:ci|pipeline) (?:has |is |went |was )?(?:passed|green|succeeded)|(?:passed|green) (?:ci|pipeline))\b/#)
+    // Keep each check's latest evidence independent of the others. In particular, never
+    // borrow "passed" from a CI clause as proof that permissions or data were tested.
+    private struct DeliveryEvidence {
+        var api = false, permissions = false, records = false, ci = false
+        var dataChecked: Bool { permissions && records }
+        var complete: Bool { api && dataChecked && ci }
+
+        init(_ exchange: Meeting.Exchange) {
+            let replies = exchange.previous.filter { $0.hasPrefix("Reply: ") } + [exchange.reply ?? ""]
+            for reply in replies {
+                let clauses = reply.lowercased().replacing(#/\b(?:but|however|although|yet|except|whereas)\b|[.!?;]|\band (?=(?:the )?(?:ci|pipeline)\b)/#,with:"\n")
+                for part in clauses.split(separator:"\n") {
+                    let line = String(part)
+                    let positive = !Coach.uncertain(line)
+                    if line.contains(#/\b(ci|pipeline)\b/#) {
+                        ci = positive && line.contains(#/\b(?:(?:ci|pipeline) (?:has |is |went |was )?(?:passed|green|succeeded)|(?:passed|green) (?:ci|pipeline))\b/#)
+                    }
+                    let tested = positive && line.contains(#/\b(tested|validated|verified|exercised)\b/#)
+                    if line.contains(#/\b(?:existing|production|real|same|live) (?:api|endpoint|save|workflow|path)\b/#) {
+                        api = tested || (positive && line.contains(#/\b(used|using|supports|works|worked|reused)\b/#))
+                    }
+                    if line.contains("permission") { permissions = tested }
+                    if line.contains("existing record") { records = tested }
+                }
+            }
+        }
     }
 
     static func preservedWrites(_ text: String) -> Bool {
@@ -168,35 +189,26 @@ public struct Coach {
     }
 
     static func contradictsRehearsal(_ text: String) -> Bool {
-        text.replacingOccurrences(of:"no lost writes",with:"").contains(#/\b(?:failed|failing|untested|not tested|non[ -]?idempotent|duplicated (?:\d+ )?jobs|lost (?:(?:some|new|\d+) )?writes|writes were lost)\b/#)
+        let report = text.replacingOccurrences(of:"no lost writes",with:"")
+        return report.contains(#/\b(?:failed|failing|untested|not tested|non[ -]?idempotent|duplicated|lost|loss|missing)\b/#)
     }
 
     static func reply(to exchange: Meeting.Exchange) -> Reply {
         let lower = (exchange.reply ?? "").lowercased()
         if exchange.kind == "Prototype estimate" {
-            let replies = exchange.previous.filter { $0.hasPrefix("Reply: ") }.map { $0.lowercased() } + [lower]
-            let statements = replies.flatMap { $0.components(separatedBy:CharacterSet(charactersIn:".!?;")) }
             if !uncertain(lower) && ["only estimating the ui","estimate is ui only","only estimating frontend"].contains(where:lower.contains) {
                 return Reply("That narrows the estimate to UI work. It no longer promises the same time to ship.",resolved:true)
             }
-            // Use the last statement about each check. A passing test is not a CI result.
-            let api = statements.last { $0.contains(#/\b(?:existing|production|real|same|live) (?:api|endpoint)\b/#) }
-            if let api, !uncertain(api) {
-                func tested(_ term: String) -> Bool {
-                    guard let line = statements.last(where:{ $0.contains(term) }) else { return false }
-                    return !uncertain(line) && line.contains(#/\b(tested|validated|verified|passed|worked)\b/#)
-                }
-                let dataChecked = tested("permission") && tested("existing record")
-                let ci = statements.last { $0.contains(#/\b(ci|pipeline)\b/#) } ?? ""
-                let passed = ciPassed(ci)
-                if dataChecked && passed && !uncertain(lower) {
+            let evidence = DeliveryEvidence(exchange)
+            if evidence.api {
+                if evidence.complete && !uncertain(lower) {
                     return Reply("The team reports the production path and CI passed. That supports this estimate for the change tested.",resolved:true)
                 }
-                if dataChecked {
+                if evidence.dataChecked {
                     return Reply("That covers the production data path. The estimate still depends on whether CI found any regressions.",
                                  question:"Did the production app's CI pass for this change?")
                 }
-                if passed {
+                if evidence.ci {
                     return Reply("Reusing the API and passing CI reduces the risk. A real record might still fail validation.",
                                  question:"Did the save work for an existing record with a normal user's permissions?")
                 }

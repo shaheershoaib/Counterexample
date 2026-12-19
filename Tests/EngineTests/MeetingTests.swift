@@ -148,6 +148,24 @@ final class MeetingTests: XCTestCase {
         XCTAssertTrue(Coach.canUse(verdict,for:try XCTUnwrap(m.exchange)))
     }
 
+    func testCISuccessDoesNotProveOtherWorkWasDone() throws {
+        for reply in ["CI passed but we still need to test the real API, permissions and existing records.",
+                      "We skipped testing permissions and existing records on the production endpoint, but CI passed.",
+                      "The real API, permissions and existing records are on the list. CI passed.",
+                      "We tested the real API, permissions and existing records but CI failed."] {
+            var m = Meeting()
+            m.hear("The prototype took 4 hours so delivery should be quick.")
+            m.asked(try XCTUnwrap(m.cue?.question))
+            let start = Date()
+            m.hear(reply)
+            let exchange = try XCTUnwrap(m.exchange)
+            let model = Coach.canUse(Coach.Reply("All checks passed.",resolved:true),for:exchange)
+            print("Delivery evidence",exchange.resolved,model,-start.timeIntervalSinceNow * 1000,"ms")
+            XCTAssertFalse(exchange.resolved,reply)
+            XCTAssertFalse(model,reply)
+        }
+    }
+
     func testCIAndPermissionsNeedTheirOwnOutcomes() throws {
         var m = Meeting()
         m.hear("The UI in the prototype took 4 hours so production should be quick.")
