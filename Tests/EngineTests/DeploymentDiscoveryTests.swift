@@ -48,6 +48,23 @@ final class DeploymentDiscoveryTests: XCTestCase {
         XCTAssertTrue(narrow.report(duplicated).matches.isEmpty)
     }
 
+    func testVagueWordsNeverSelectUnrelatedProjectsOrReverseDestination() throws {
+        var examples = inventory
+        examples.rows.append(.init(provider:.railway,name:"other",team:"Lab",services:[.init(name:"web",status:"SUCCESS")]))
+        let named = try XCTUnwrap(DeploymentDiscovery("Move Birch web app from Vercel and Railway",projects:[]))
+        XCTAssertFalse(named.report(examples).matches.contains { $0.name == "other" })
+        for claim in ["Move project Jasper from Railway","Move Jasper from Railway"] {
+            XCTAssertTrue(try XCTUnwrap(DeploymentDiscovery(claim,projects:[])).report(examples).matches.isEmpty)
+        }
+        XCTAssertNil(DeploymentDiscovery("We are hosting a birthday party.",projects:[]))
+        XCTAssertNil(DeploymentDiscovery("The railway station opens at six.",projects:[]))
+        for claim in ["The app is on Cloudflare and should move to Vercel","Is Birch on Cloudflare or Vercel?"] {
+            let report = try XCTUnwrap(DeploymentDiscovery(claim,projects:[])).report(examples)
+            XCTAssertFalse(report.notes.joined().contains("Cloudflare is the requested destination"))
+            XCTAssertFalse(report.question.contains("to Cloudflare"))
+        }
+    }
+
     func testNoInventedDeploymentOrDestination() throws {
         let query = try XCTUnwrap(DeploymentDiscovery("Which workloads run on Railway?",projects:[]))
         XCTAssertEqual(query.providers,[.railway])

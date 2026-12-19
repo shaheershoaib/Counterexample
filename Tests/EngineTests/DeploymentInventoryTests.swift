@@ -33,6 +33,17 @@ final class DeploymentInventoryTests: XCTestCase {
         XCTAssertTrue(result.coverage.contains { $0.contains("Vercel") && $0.contains("partial") })
     }
 
+    func testVercelReadsTheNextPageForTheSameTeam() async {
+        let result = await DeploymentInventory.read([.vercel]) { provider,args in
+            if args.first == "project" && !args.contains("--next") {
+                return Data(#"{"projects":[{"name":"sample"}],"pagination":{"next":5328}}"#.utf8)
+            }
+            if args.first == "project" { XCTAssertTrue(args.contains("5328")) }
+            return try Self.fixture(provider,args)
+        }
+        XCTAssertEqual(result.rows.map(\.name),["birch-spa","sample"])
+    }
+
     func testIndependentFailureAndExplicitEmpty() async {
         let result = await DeploymentInventory.read([.railway,.vercel]) { provider,args in
             if provider == .vercel { throw URLError(.timedOut) }
@@ -40,6 +51,21 @@ final class DeploymentInventoryTests: XCTestCase {
         }
         XCTAssertTrue(result.coverage.contains("Vercel unavailable"))
         XCTAssertTrue(result.coverage.contains("Railway · 0 projects"))
+    }
+
+    func testNamedProjectBeyondEnvironmentBudgetGetsCheckedFirst() async throws {
+        let discovery = try XCTUnwrap(DeploymentDiscovery("Move Birch from Railway",projects:[]))
+        let result = await DeploymentInventory.read([.railway],query:discovery) { provider,args in
+            if args.first != "list" { return try Self.fixture(provider,args) }
+            let data = try Self.fixture(provider,args)
+            let row = try XCTUnwrap((JSONSerialization.jsonObject(with:data) as? [[String:Any]])?.first)
+            var other = row
+            other["name"] = "another"
+            return try JSONSerialization.data(withJSONObject:Array(repeating:other,count:6) + [row])
+        }
+        let report = discovery.report(result)
+        XCTAssertTrue(report.matches.first?.detail.contains("Postgres") == true)
+        XCTAssertTrue(report.coverage.first?.contains("partial") == true)
     }
 
     func testSignedInInventoryWhenRequested() async {

@@ -51,9 +51,9 @@ final class CheckTests: XCTestCase {
         let desk = Desk()
         let check = desk.check
         var calls = 0
-        check.inventory = { platforms in
+        check.inventory = { discovery in
             calls += 1
-            return await DeploymentInventory.read(platforms,run:DeploymentInventoryTests.fixture)
+            return await DeploymentInventory.read(discovery.providers,query:discovery,run:DeploymentInventoryTests.fixture)
         }
         let claim = "Morgan wants to move all frontends and backends from Vercel and Railway to Cloudflare."
         desk.receive(Selection(text:claim,notice:nil))
@@ -73,9 +73,9 @@ final class CheckTests: XCTestCase {
         XCTAssertNil(check.report)
         XCTAssertEqual(calls,1)
         check.preference = ""
-        check.inventory = { platforms in
+        check.inventory = { discovery in
             try? await Task.sleep(for:.milliseconds(50))
-            return await DeploymentInventory.read(platforms,run:DeploymentInventoryTests.fixture)
+            return await DeploymentInventory.read(discovery.providers,query:discovery,run:DeploymentInventoryTests.fixture)
         }
         check.analyze(claim,desk:desk)
         await Task.yield()

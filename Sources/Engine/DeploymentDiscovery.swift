@@ -39,32 +39,45 @@ public struct DeploymentDiscovery: Sendable {
         let words = Set(text.split(separator:" ").map(String.init))
         let hosts = HostPlatform.allCases.filter { words.contains($0.rawValue.lowercased()) }
         migration = !words.isDisjoint(with:["move","moves","moved","moving","migrate","migrated","migration","migrating","transfer","switch","port","relocate","shift","cutover"])
-        let deployment = !words.isDisjoint(with:["deployed","deploying","hosting","deployments","hosted","deployment","deploy","workloads"])
+        let deployment = !words.isDisjoint(with:["deployed","deploying","deployments","deployment","deploy","workloads"])
         let infrastructure = !words.isDisjoint(with:["cloudflare","frontend","frontends","backend","backends","servers","infrastructure"])
-        guard !hosts.isEmpty || deployment || (migration && infrastructure) else { return nil }
+        let technical = infrastructure || !words.isDisjoint(with:["project","projects","api","service","services","app","apps","database","website","domains","frontend","backend","site","runs","running"])
+        let hosting = !words.isDisjoint(with:["hosting","hosted"]) && technical
+        let railTravel = !words.isDisjoint(with:["train","station","ticket","tickets","trains","journey","passengers"])
+        guard !railTravel || technical || deployment || hosts.contains(.vercel) else { return nil }
+        guard !hosts.isEmpty || deployment || hosting || (migration && infrastructure) else { return nil }
         providers = hosts.isEmpty ? Set(HostPlatform.allCases) : Set(hosts)
         self.manual = manual?.lowercased()
         catalog = projects
-        toCloudflare = [" to cloudflare "," into cloudflare "," onto cloudflare "," on cloudflare "].contains(where:text.contains)
+        toCloudflare = migration && [" to cloudflare "," into cloudflare "," onto cloudflare "].contains(where:text.contains)
+    }
+
+    private func family(_ name: String) -> String? {
+        guard let key = MeetingContext.key(for:name), !Self.generic.contains(key) else { return nil }
+        return key
+    }
+
+    private func named(_ name: String) -> Bool {
+        let label = Self.normalized(name)
+        return MeetingContext.key(for:name) != nil && !Self.generic.contains(label) && text.contains(" " + label + " ")
+    }
+
+    func prioritizes(_ project: String, services: [String]) -> Bool {
+        if let manual { return project.lowercased() == manual }
+        return named(project) || family(project).map(named) == true || services.contains(where:named)
     }
 
     public func report(_ inventory: DeploymentInventory) -> Report {
         typealias Project = DeploymentInventory.Project
         let rows = inventory.rows.filter { providers.contains($0.provider) }
-        func family(_ name: String) -> String? {
-            guard let key = MeetingContext.key(for:name), !Self.generic.contains(key) else { return nil }
-            return key
-        }
-        func named(_ name: String) -> Bool {
-            let label = Self.normalized(name)
-            return label.count >= 3 && !Self.generic.contains(label) && text.contains(" " + label + " ")
-        }
         let known = catalog + rows.map(\.name)
         let keys = Set(known.compactMap(family).filter(named))
         let labels = Set(known.filter(named).map { $0.lowercased() })
-        let services = rows.filter { $0.services.contains { named($0.name) } }
+        let services = keys.isEmpty && labels.isEmpty ? rows.filter { $0.services.contains { named($0.name) } } : []
         let selected = keys.union(services.compactMap { family($0.name) })
-        let explicit = manual != nil || !labels.isEmpty || !selected.isEmpty || !services.isEmpty
+        let subject = text.firstMatch(of:#/ (?:project|move|migrate|transfer|shift) (?:the )?([a-z0-9]+) (?:from|to|into|on|off) /#)
+        let unknown = subject.map { family(String($0.1)) != nil && !["all","everything","it","us","this","these","them","workloads"].contains(String($0.1)) } ?? false
+        let explicit = unknown || manual != nil || !labels.isEmpty || !selected.isEmpty || !services.isEmpty
         let repeated = Set(rows.filter { $0.provider == .railway }.compactMap { family($0.name) })
             .intersection(rows.filter { $0.provider == .vercel }.compactMap { family($0.name) })
         func matches(_ row: Project) -> Bool {
@@ -125,8 +138,9 @@ public struct DeploymentDiscovery: Sendable {
         if candidates.isEmpty {
             question = "Which project and environment should we use to verify the current deployment\(migration ? " before moving it" : "")?"
         } else if migration && (!storage.isEmpty || !workers.isEmpty) {
-            let extras = [storage,workers].filter { !$0.isEmpty }.joined(separator:" and ")
-            question = "Does the move\(target) include \(extras), or should those stay on Railway while we move the application code?"
+            let extras = [storage,workers].flatMap { $0.components(separatedBy:", ") }.filter { !$0.isEmpty }
+            let names = ListFormatter.localizedString(byJoining:extras)
+            question = "Should \(names) move\(target) with the application code, or stay on Railway?"
         } else if migration {
             let examples = list(candidates.map(\.name))
             question = "Which environments for \(examples) are in the move\(target), and what must stay available for rollback?"

@@ -26,18 +26,18 @@ public struct DeploymentInventory: Sendable {
     private typealias Object = [String:Any]
     typealias Run = (HostPlatform,[String]) throws -> Data
 
-    public static func read(_ providers: Set<HostPlatform>) async -> Self {
+    public static func read(_ providers: Set<HostPlatform>, query: DeploymentDiscovery? = nil) async -> Self {
         let end = Date().addingTimeInterval(14)
-        return await read(providers) { try command($0,$1,end:end) }
+        return await read(providers,query:query) { try command($0,$1,end:end) }
     }
 
-    static func read(_ providers: Set<HostPlatform>, run: @escaping Run) async -> Self {
+    static func read(_ providers: Set<HostPlatform>, query: DeploymentDiscovery? = nil, run: @escaping Run) async -> Self {
         var result = Self()
         await withTaskGroup(of:Self.self) { group in
             for provider in providers {
                 group.addTask {
                     let start = Date()
-                    let batch = await load(provider,run:run)
+                    let batch = await load(provider,query:query,run:run)
                     Logger(subsystem:"local.counterexample.meetings",category:"inventory")
                         .notice("provider \(provider.rawValue,privacy:.public) rows \(batch.rows.count) ms \(Int(-start.timeIntervalSinceNow * 1000))")
                     return batch
@@ -104,7 +104,7 @@ public struct DeploymentInventory: Sendable {
         name.wholeMatch(of:#/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}/#) != nil
     }
 
-    private static func load(_ provider: HostPlatform, run: @escaping Run) async -> Self {
+    private static func load(_ provider: HostPlatform, query: DeploymentDiscovery?, run: @escaping Run) async -> Self {
         var rows: [Project] = []
         var jobs: [Job] = []
         let label = provider.rawValue
@@ -121,7 +121,11 @@ public struct DeploymentInventory: Sendable {
         case .railway:
             guard let list = try? request(["list","--json"]) as? [Object] else { return Self(coverage:["Railway unavailable"]) }
             partial = list.count > 100
-            for entry in list.prefix(100) where entry["deletedAt"] as? String == nil {
+            let ordered = list.prefix(100).map { entry in
+                let names = nodes(entry,"services").compactMap { $0["name"] as? String }
+                return (entry,query?.prioritizes(entry["name"] as? String ?? "",services:names) == true)
+            }.sorted { $0.1 && !$1.1 }
+            for (entry,_) in ordered where entry["deletedAt"] as? String == nil {
                 guard let name = entry["name"] as? String, let id = entry["id"] as? String, UUID(uuidString:id) != nil else {
                     partial = true
                     continue

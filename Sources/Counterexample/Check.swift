@@ -45,7 +45,7 @@ final class Investigation: ObservableObject {
     @Published private(set) var scope: String?
     @Published private(set) var report: DeploymentDiscovery.Report?
     @Published private(set) var candidates: [String] = []
-    var inventory: (Set<HostPlatform>) async -> DeploymentInventory = { await DeploymentInventory.read($0) }
+    var inventory: (DeploymentDiscovery) async -> DeploymentInventory = { await DeploymentInventory.read($0.providers,query:$0) }
     @Published private(set) var cue: Cue?
     @Published private(set) var insight: Insight?
     @Published private(set) var thinking = false
@@ -127,7 +127,7 @@ final class Investigation: ObservableObject {
                 searching = true
                 status = "Checking " + discovery.providers.map(\.rawValue).sorted().joined(separator:" and ") + "…"
                 task = Task { [weak self,inventory] in
-                    let results = await inventory(discovery.providers)
+                    let results = await inventory(discovery)
                     guard let self, !Task.isCancelled else { return }
                     self.report = discovery.report(results)
                     self.searching = false
