@@ -233,6 +233,36 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(desk.check.thinking)
     }
 
+    func testNamedFamilyCanFindChangesWithoutJoiningPrivateHistory() async throws {
+        let desk = desk(), run = desk.models.checkRun
+        desk.repositories.append("other/iris-server")
+        desk.updateCatalog([])
+        var previous = Conversation()
+        previous.project = "github:example/birch-web"
+        previous.turns = [Turn("We agreed that booking updates ship Friday.",speaker:.others)]
+        desk.records = [previous]
+        desk.inspectWork = { [facts] _,_,scope,repos in
+            XCTAssertNil(scope)
+            XCTAssertEqual(repos,["example/birch-studio","example/birch-web"])
+            return facts
+        }
+        run.perform = { [answer] _,_,_,prompt in
+            XCTAssertFalse(prompt.contains("Friday"))
+            return answer
+        }
+        desk.check.analyze("Morgan spent 4 hours on UI updates for Birch and says changes in apps should be that quick.",desk:desk,explicit:true)
+        try await settle(run)
+        XCTAssertNil(desk.check.scope)
+        XCTAssertEqual(run.sources.count,3)
+        XCTAssertEqual(run.answer,answer)
+
+        desk.inspectWork = { _,_,_,_ in XCTFail("Mixed client lookup"); return [] }
+        run.perform = { _,_,_,_ in "Which project is this for?" }
+        desk.check.analyze("Morgan said Birch and Iris UI changes are easy.",desk:desk,explicit:true)
+        try await settle(run)
+        XCTAssertFalse(run.searchedWork)
+    }
+
     func testSignedInReviewWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_SIGNED_IN_REVIEW"] == "1", env["CI"] == nil,
@@ -240,6 +270,7 @@ final class InvestigationFlowTests: XCTestCase {
         let desk = Desk(), run = desk.models.checkRun
         desk.workRoot = URL(fileURLWithPath:root)
         desk.repositories = await Task.detached { ConnectedSources.catalog() }.value
+        desk.updateCatalog([])
         let start = Date()
         desk.check.analyze(text,desk:desk,explicit:true)
         for _ in 0..<600 where run.busy || desk.check.searching { try await Task.sleep(for:.milliseconds(100)) }

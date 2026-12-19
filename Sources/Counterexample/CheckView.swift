@@ -117,7 +117,7 @@ struct CheckView: View {
     }
 
     @ViewBuilder private var ordinary: some View {
-        if !check.candidates.isEmpty {
+        if !check.candidates.isEmpty && run.sources.isEmpty && !run.busy {
             ForEach(check.candidates,id:\.self) { scope in
                 Button { setProject(scope) } label: {
                     Label(scope,systemImage:"folder")

@@ -24,6 +24,20 @@ final class Desk: ObservableObject {
 
     func workLookup(_ claim: String, project: String?) -> (() async -> [(String,String)])? {
         guard let root = workRoot else { return nil }
+        if project == nil || !projects.contains(where:{ $0.lowercased() == project?.lowercased() }) {
+            let keys = MeetingContext.identifiers(in:claim,projects:projects)
+            guard keys.count <= 1 else { return nil }
+            // A client name can narrow trusted Git clones without linking any meeting history.
+            if let family = project ?? keys.first {
+                guard keys.isEmpty || keys.contains(family.lowercased()) else { return nil }
+                let repos = repositories.filter { path in
+                    guard let leaf = path.split(separator:"/").last else { return false }
+                    return MeetingContext.key(for:String(leaf)) == family.lowercased()
+                }
+                guard !repos.isEmpty else { return nil }
+                return { [inspectWork] in await inspectWork(root,claim,nil,repos) }
+            }
+        }
         return { [inspectWork,repositories] in await inspectWork(root,claim,project,repositories) }
     }
 

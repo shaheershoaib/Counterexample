@@ -156,7 +156,7 @@ final class Investigation: ObservableObject {
             guard let advisor = check.advisor, grant == settings.authorization, settings.checkEnabled else { return }
             var sources = check.material
             if check.report == nil, check.preference != "-", check.scope?.hasPrefix("custom:") != true,
-               check.scope == nil ? (check.preference.isEmpty && check.candidates.isEmpty) : check.currentScope(desk) {
+               check.scope == nil ? check.preference.isEmpty : check.currentScope(desk) {
                 sources.work = desk.workLookup(check.text,project:check.scope.map(Self.name))
             }
             advisor.advise(settings,preview:check.reviewPreview,material:sources)
