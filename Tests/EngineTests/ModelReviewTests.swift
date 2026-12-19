@@ -106,6 +106,22 @@ final class ModelReviewTests: XCTestCase {
         }
     }
 
+    func testSearchMetadataCannotJustifyAFigure() async throws {
+        let source = String(repeating:"\n",count:149) + "Orders use a mock API."
+        let prompt = try await ReviewSearch.find("orders",in:[("Guide.md",source)])
+        XCTAssertTrue(prompt.contains("[Guide.md:150]"))
+        for answer in ["It costs $150.","It costs $1.","[Guide.md:150] shows a mock API."] {
+            let model = ModelReview { _ in
+                (200,Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"\#(answer)"}]}"#.utf8))
+            }
+            do {
+                let result = try await model.review(provider:.anthropic,model:"test",apiKey:"fixture",preview:prompt)
+                XCTAssertTrue(answer.contains("mock API"))
+                XCTAssertEqual(result,answer)
+            } catch ModelReview.Failure.unsupported { XCTAssertTrue(answer.contains("$")) }
+        }
+    }
+
     func testLocalAssessmentWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
         let local = ModelReview { _ in XCTFail("Local review used network"); throw CancellationError() }

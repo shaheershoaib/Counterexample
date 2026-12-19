@@ -145,7 +145,13 @@ public struct ModelReview {
         func numbers(_ value: String) -> Set<String> {
             Set(value.matches(of:#/\d+(?:[.,]\d+)*/#).map { String($0.0) })
         }
-        guard numbers(answer).isSubset(of:numbers(preview)) else { throw Failure.unsupported }
+        // A citation's line number and the coverage count cannot substantiate a cost or duration.
+        let citation = #/\[[^\]\n]{1,96}:\d+\]/#
+        let sourceNumbers = preview.replacing(citation,with:"").replacing(#/\d+ loaded sources\./#,with:"")
+        guard answer.matches(of:citation).allSatisfy({ preview.contains(String($0.0)) }),
+              numbers(answer.replacing(citation,with:"")).isSubset(of:numbers(sourceNumbers)) else {
+            throw Failure.unsupported
+        }
         return answer
     }
 

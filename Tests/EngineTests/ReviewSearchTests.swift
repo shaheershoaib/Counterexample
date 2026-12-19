@@ -77,6 +77,24 @@ final class ReviewSearchTests: XCTestCase {
         }
     }
 
+    @MainActor func testDraftCannotMoveToAnotherProvider() async {
+        let settings = ReviewSettings()
+        settings.provider = .openAI
+        settings.search = .preview
+        let run = ReviewRun()
+        var calls = 0
+        run.perform = { _,_,_,_ in calls += 1; return "LOOKUP invoice" }
+        let scope = ReviewMaterial(documents:[("Demo","Invoice edit")])
+        run.start(settings,preview:ReviewSearch.offer + "Check",material:scope)
+        await finish(run)
+        XCTAssertNotNil(run.draft)
+        settings.provider = .anthropic
+        run.approve(settings,material:scope)
+        await finish(run)
+        XCTAssertEqual(calls,1)
+        XCTAssertNil(run.draft)
+    }
+
     @MainActor func testStaleScopeCancellationSecretsAndSecondSearch() async {
         for scenario in ["clear","cancel","key","repeat","edited","provider"] {
             let settings = ReviewSettings()

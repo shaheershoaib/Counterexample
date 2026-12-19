@@ -45,6 +45,7 @@ final class ReviewRun: ObservableObject {
     @Published private(set) var error = ""
     @Published private(set) var requests: [String] = []
     @Published var draft: String?
+    private var draftIsCurrent: (() -> Bool)?
     private var task: Task<Void,Never>?
     var perform: (ModelReview.Provider,String,String,String) async throws -> String = { provider,model,key,preview in
         try await ModelReview().review(provider:provider,model:model,apiKey:key,preview:preview)
@@ -57,6 +58,7 @@ final class ReviewRun: ObservableObject {
         answer = ""
         error = ""
         draft = nil
+        draftIsCurrent = nil
         requests = []
     }
 
@@ -68,6 +70,7 @@ final class ReviewRun: ObservableObject {
     func start(_ settings: ReviewSettings, preview: String, material: ReviewMaterial = ReviewMaterial(), edited: Bool = false) {
         guard !busy, material.valid() else { return }
         let final = draft != nil
+        if final && draftIsCurrent?() != true { cancel(); return }
         if !final { cancel() }
         guard !settings.containsKey(in:preview) else {
             error = "Remove the API key from the model ID or request."
@@ -88,6 +91,7 @@ final class ReviewRun: ObservableObject {
                 try check()
                 if provider != .apple { requests.append(preview) }
                 draft = nil
+                draftIsCurrent = nil
                 var result = try await perform(provider,model,key,preview)
                 try check()
                 if let query = try ReviewSearch.query(result) {
@@ -103,6 +107,10 @@ final class ReviewRun: ObservableObject {
                     """
                     guard !settings.containsKey(in:follow), follow.count <= 8000 else { throw ModelReview.Failure.prompt }
                     if edited || mode == .preview {
+                        draftIsCurrent = {
+                            material.valid() && settings.provider == provider &&
+                                settings.model == model && settings.search == mode
+                        }
                         draft = follow
                         return
                     }
