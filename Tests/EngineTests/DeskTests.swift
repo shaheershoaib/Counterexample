@@ -4,6 +4,46 @@ import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testReviewSettingsAndLiveHandoff() async throws {
+        let desk = Desk()
+        desk.holdContext = true
+        desk.retaining = false
+        desk.hear("We can move the backends to Cloudflare.",speaker:.others)
+        let original = desk.meeting.cue?.id
+        desk.check.preference = "-"
+        desk.investigateCue()
+        XCTAssertEqual(desk.surface,.check)
+        XCTAssertEqual(desk.meeting.cue?.id,original)
+        XCTAssertEqual(desk.check.text,"We can move the backends to Cloudflare.")
+        XCTAssertFalse(desk.check.searching)
+        let models = desk.models
+        XCTAssertEqual(models.provider,.apple)
+        models.provider = .openAI
+        models.key = "open-test"
+        models.provider = .anthropic
+        XCTAssertTrue(models.key.isEmpty)
+        models.key = "claude-test"
+        models.provider = .openAI
+        XCTAssertEqual(models.key,"open-test")
+        let state = ReviewRun()
+        var sent = 0
+        state.perform = { provider,_,key,prompt in
+            sent += 1
+            XCTAssertEqual(prompt,"Edited")
+            XCTAssertEqual(key,"open-test")
+            try? await Task.sleep(for:.milliseconds(50))
+            return "late"
+        }
+        XCTAssertEqual(sent,0)
+        state.start(models,preview:"Edited")
+        for _ in 0..<30 where sent == 0 { try await Task.sleep(for:.milliseconds(3)) }
+        state.cancel()
+        try await Task.sleep(for:.milliseconds(65))
+        XCTAssertEqual(sent,1)
+        XCTAssertTrue(state.answer.isEmpty)
+        XCTAssertFalse(state.busy)
+    }
+
     @MainActor func testExpandingMemoryFitsTheMenuBarDisplay() {
         let display = CGRect(x:-1440,y:20,width:1440,height:850)
         let initial = CGRect(x:-474,y:500,width:464,height:306)

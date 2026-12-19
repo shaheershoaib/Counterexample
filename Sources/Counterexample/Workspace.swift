@@ -255,6 +255,12 @@ private struct Focus: View {
                     Label(desk.meeting.coach.items.isEmpty ? "Question based on the conversation" : "No matching source. Check with the speaker.", systemImage: "bubble.left")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                HStack(spacing:12) {
+                    ModelReviewButton(settings:desk.models,preview:desk.livePreview)
+                    if !desk.example && !desk.replaying {
+                        Button("Investigate in Check") { desk.investigateCue() }.buttonStyle(.borderless)
+                    }
+                }.font(.callout)
                 HStack(spacing: 12) {
                     if desk.refining {
                         ProgressView().controlSize(.small)

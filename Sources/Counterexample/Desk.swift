@@ -5,6 +5,19 @@ import UniformTypeIdentifiers
 @MainActor
 final class Desk: ObservableObject {
     let check = Investigation()
+    let models = ReviewSettings()
+
+    func investigateCue() {
+        guard let cue = meeting.cue else { return }
+        receive(Selection(text:cue.trigger,notice:nil))
+    }
+
+    var livePreview: String {
+        guard let cue = meeting.cue else { return "" }
+        let context = meeting.context + [cue.trigger]
+        return ModelReview.preview(claim:context.joined(separator:"\n"),
+                                   evidence:cue.hits.map { $0.source + " · " + $0.text })
+    }
     @Published var current = Conversation()
     @Published var records: [Conversation] = []
     @Published var retaining = true

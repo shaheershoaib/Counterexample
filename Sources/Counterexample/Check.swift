@@ -59,6 +59,14 @@ final class Investigation: ObservableObject {
     var question: String { report?.question ?? insight?.question ?? cue?.question ?? "" }
     var assumption: String { insight?.assumption ?? cue?.assumption ?? "" }
 
+    var reviewPreview: String {
+        if let report {
+            let facts = report.matches.map { $0.source + " · " + $0.name + " · " + $0.detail }
+            return ModelReview.preview(claim:text,evidence:[report.basis,report.coverage.joined(separator:", ")] + facts)
+        }
+        return ModelReview.preview(claim:text,evidence:cue?.hits.map { $0.source + " · " + $0.text } ?? [])
+    }
+
     func clear() {
         resetResult()
         text = ""
@@ -124,11 +132,13 @@ final class Investigation: ObservableObject {
         if preference.isEmpty || (scope != nil && scope?.hasPrefix("custom:") == false && currentScope(desk)) {
             let manual = preference.isEmpty ? nil : scope.map(Self.name)
             if let discovery = DeploymentDiscovery(value,projects:desk.projects,manual:manual) {
+                cue = Coach().suggest(value,force:true)
                 searching = true
                 status = "Checking " + discovery.providers.map(\.rawValue).sorted().joined(separator:" and ") + "…"
                 task = Task { [weak self,inventory] in
                     let results = await inventory(discovery)
                     guard let self, !Task.isCancelled else { return }
+                    self.cue = nil
                     self.report = discovery.report(results)
                     self.searching = false
                     self.status = ""

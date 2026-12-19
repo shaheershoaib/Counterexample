@@ -22,6 +22,8 @@ public struct Cue: Identifiable {
         case "Open issue": return "The earlier blocker has been resolved."
         case "Prior decision", "Earlier decision": return "The original agreement still applies."
         case "Field mapping": return "The displayed value comes from the intended source field."
+        case "Prototype estimate": return "The estimate covers the same data, permissions and integrations as the live workflow."
+        case "Hosting migration": return "The target can run every workload and preserve the data the application relies on."
         case "Count check": return "Both figures count the same records over the same period."
         case "Commitment": return "The people and dependencies needed to deliver are ready."
         case "Exception": return "The rule holds even for unusual cases."
@@ -108,7 +110,17 @@ public struct Coach {
         if !force && (lower.count < 10 || has("already confirmed", "we resolved", "we verified", "i did confirm", "that answers", "never mind")) { return nil }
         let disputed = has("wrong", "are we sure", "missing", "should be", "shouldn't", "not right", "doesn't", "isn't", "don't think", "incorrect", "why ", "different", "expected", "looks off", "that's off", "too high", "too low", "off by", "should have", "seems high", "is that correct", "not what", "not how", "never", "we agreed")
         let kind: String, question: String
-        if has("we agreed", "didn't we", "thought we", "previously", "last time", "out of scope") {
+        let context = (prior.suffix(2) + [lower]).joined(separator:" ").lowercased()
+        let prototype = ["prototype","mockup","mock data","proof of concept","demo build"].contains(where:context.contains)
+        let estimate = has("hour","minutes","days","estimate","quick","easy","simple","effort","same time","how long")
+        let moving = has("move ","moved ","moving ","migrat","switch ","transfer ","cutover","porting ")
+        if prototype && estimate {
+            kind = "Prototype estimate"
+            question = "Did that estimate include saving through the real API, checking permissions and testing existing records, or just the prototype UI?"
+        } else if moving && has("cloudflare","railway","vercel","hosting","frontend","backend","infrastructure","deployments") {
+            kind = "Hosting migration"
+            question = "Which services can move independently, and what happens to stored data and background jobs if we roll back?"
+        } else if has("we agreed", "didn't we", "thought we", "previously", "last time", "out of scope") {
             kind = "Prior decision"
             question = "Which decision should we treat as current, and what changed since the last review?"
         } else if has("field", "pulling", "mapped", "mapping", "column", "import", "sync", "coming from", "sourced", "filled in") && (disputed || has("pulling", "mapped", "which ", "filled in", "coming from") || force) {

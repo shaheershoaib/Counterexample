@@ -2,6 +2,19 @@ import XCTest
 @testable import Engine
 
 final class CoachTests: XCTestCase {
+    func testPrototypeEstimatesAndDeploymentRisks() throws {
+        var coach = Coach()
+        coach.add("Prototype order edits use local fixtures.",source:"Demo guide")
+        let cue = try XCTUnwrap(coach.suggest("It took four hours to make those edits.",prior:["The prototype handles order edits."]))
+        XCTAssertEqual(cue.kind,"Prototype estimate")
+        XCTAssertTrue(cue.question.contains("API"))
+        XCTAssertEqual(cue.hits.first?.source,"Demo guide")
+        XCTAssertEqual(coach.suggest("The prototype took 4 hours and production is easy.",force:true)?.kind,"Prototype estimate")
+        XCTAssertEqual(coach.suggest("Moving the frontend and backend from Vercel and Railway into Cloudflare.")?.kind,"Hosting migration")
+        XCTAssertNil(coach.suggest("We met four hours ago."))
+        XCTAssertNil(coach.suggest("I liked the prototype colors."))
+    }
+
     func testMappingEvidence() throws {
         var c = Coach()
         c.add("Payments go to the billing address.\nArrival Phone is the booking number in CampDesk. Billing Phone is a separate contact field.", source: "Mapping.md")

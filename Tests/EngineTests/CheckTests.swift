@@ -58,10 +58,12 @@ final class CheckTests: XCTestCase {
         let claim = "Morgan wants to move all frontends and backends from Vercel and Railway to Cloudflare."
         desk.receive(Selection(text:claim,notice:nil))
         XCTAssertTrue(check.searching)
-        XCTAssertNil(check.cue)
+        XCTAssertEqual(check.cue?.kind,"Hosting migration")
         for _ in 0..<100 where check.searching { try await Task.sleep(for:.milliseconds(10)) }
         XCTAssertEqual(check.report?.projectCount,2)
         XCTAssertTrue(check.question.contains("Postgres"))
+        XCTAssertTrue(check.reviewPreview.contains("birch-rest"))
+        XCTAssertTrue(check.reviewPreview.contains("volume"))
         XCTAssertTrue(check.report?.matches.first?.detail.contains("api") == true)
         XCTAssertTrue(desk.records.isEmpty)
         desk.localRoot = FileManager.default.temporaryDirectory

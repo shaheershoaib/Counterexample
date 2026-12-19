@@ -54,13 +54,16 @@ struct CheckView: View {
                         if check.searching || check.thinking {
                             HStack {
                                 ProgressView().controlSize(.small)
-                                Text(check.cue == nil ? check.status : check.searching ? "Looking for project evidence…" : "Thinking on this Mac…")
+                                Text(check.searching && !check.status.isEmpty ? check.status : check.searching ? "Looking for project evidence…" : "Thinking on this Mac…")
                             }.font(.callout).foregroundStyle(.secondary)
                         }
                         if !check.question.isEmpty {
                             HStack {
                                 Text("Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                                 Spacer()
+                                if !check.searching {
+                                    ModelReviewButton(settings:desk.models,preview:check.reviewPreview)
+                                }
                                 Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
                                     .buttonStyle(.borderless).accessibilityLabel("Copy question")
                             }
@@ -106,7 +109,7 @@ struct CheckView: View {
         } else if !check.searching {
             Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
         }
-        if !check.status.isEmpty { Text(check.status).font(.caption).foregroundStyle(.secondary) }
+        if !check.searching && !check.status.isEmpty { Text(check.status).font(.caption).foregroundStyle(.secondary) }
     }
 
     @ViewBuilder private func deployment(_ report: DeploymentDiscovery.Report) -> some View {

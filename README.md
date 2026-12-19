@@ -12,9 +12,19 @@ Highlight text in an app and press **Control + Option + Command + C** while Coun
 
 Check offers a question and an assumption to test. Apple Intelligence can add a possible exception on supported Macs, using the first 3,600 characters and short references. A unique project match can bring in earlier meetings and connected sources. Meeting and project searches use a known project keyword. Outside deployment checks, multiple plausible projects appear as choices so their private histories stay separate. Archived projects missing from the current catalog and repositories with duplicate names require explicit selection. Select a project to disambiguate, or choose **Text only** to disable lookups for subsequent checks until you change it or quit. A manually selected project applies to the current check. **Clear** removes the selection and results. Check does not save to Memory or add to Live.
 
+### Review with AI
+
+In Live or Check, choose **Review with AI** to assess the current claim. The default is **Apple Intelligence**. Edit the request, then select **Review on Mac**. The Mac needs Apple Intelligence enabled and available. Quick questions still work without it. For a prototype estimate, compare what the prototype demonstrated with the real API, permissions and data paths.
+
+To use a cloud model, select **OpenAI** or **Claude**. Enter a provider API key in the secure field, and keep or edit the model ID. These are direct [OpenAI Responses](https://developers.openai.com/api/docs/quickstart) and [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) requests. The model must support that provider's text API. Billing and access depend on your API account. The app keeps each key in memory for this run. Use **Forget key** or quit to clear it. It never reads a key from another app.
+
+Preview the complete request. Live includes the current statement, up to two preceding turns and available excerpts. Check includes the claim and selected project excerpts or a bounded list of candidate deployment facts. Long inputs are shortened. Remove confidential material and make sure you have permission to share what remains. Only **Send once** submits the edited prompt to the named provider. There are no agent tools, attachments, automatic cloud calls or automatic retries. **Text only** disables project searches. A separate, explicit cloud review still sends what is visible in its editor.
+
+An assessment is a suggestion. Check it against the sources. The app screens for new numeric figures but cannot validate every inference. Review text stays out of Memory. Close the popover to discard the result. Cancel stops waiting and cannot recall an already submitted request.
+
 ### Investigate a deployment
 
-Try "Move the frontends and backends from Vercel and Railway to Cloudflare." Check uses the signed-in Railway and Vercel CLIs for read-only inventory. It lists projects and inspects accessible Railway environments, deployment status, service names and attached volume indicators. For Vercel it checks visible teams and projects for a listed production URL. A provider name narrows the search to that provider. Hosting and deployment terms without a provider can search both. **Text only** skips all inventory reads.
+In Live, select **Investigate in Check** on a question to inspect the triggering statement without ending the meeting. Try "Move the frontends and backends from Vercel and Railway to Cloudflare." Check uses the signed-in Railway and Vercel CLIs for read-only inventory. It lists projects and inspects accessible Railway environments, deployment status, service names and attached volume indicators. For Vercel it checks visible teams and projects for a listed production URL. A provider name narrows the search to that provider. Hosting and deployment terms without a provider can search both. **Text only** skips all inventory reads.
 
 Project and service names narrow the results. With no clear name, Check prioritizes project families seen on both providers. You can expand the remaining entries. Inspect the team, environment and linked dashboard before relying on a match. A shared prefix does not establish a relationship. Check cannot establish a person's intent, which domains receive traffic, whether a database is used, or whether the destination supports a workload. It never moves resources or sends your selection to a hosting provider.
 
@@ -53,11 +63,13 @@ Detected sessions stop listening and clear active sources on a confirmed app swi
 - The signed-in GitHub CLI supplies up to 100 recently pushed repositories. The app uses their names for matching. It skips forks, archives and conflicting owners when selecting recent pull requests. Duplicate names across owners are excluded. Optional **Include local projects** reads selected project guides and Markdown notes from a folder you pick, for this run only.
 - A detected call or manual check reads the current primary Google Calendar through the installed Codex CLI. A previously authorized local calendar can serve as a fallback. With no project match, the meeting title and filtered agenda can still help. A distinctive project name in a typed or spoken turn can also trigger a match.
 - Matching can send a short project keyword to the signed-in search providers. Slack searches joined channels and excludes direct messages. Calendar looks for earlier related descriptions. Granola history requires an authorized connector with compatible results. You can still paste a Granola transcript. GitHub reads use the account already active in the CLI. Missing tools or permissions reduce coverage.
-- The app uses a short-lived read-only Codex app-server thread for connector calls. It does not ask a remote model to reason about the meeting. The CLI and services have their own data and logging policies. The app requests on-device US English speech recognition and keeps full source documents in memory. It does not send transcripts as search queries, save recordings, send messages or write to project services. Clipboard copies live outside the session.
+- The app uses a short-lived read-only Codex app-server thread for connector calls. These connector calls are separate from explicit cloud reviews. The CLI and services have their own data and logging policies. The app requests on-device US English speech recognition and keeps full source documents in memory. It does not send transcripts as search queries, save recordings, send messages or write to project services. Clipboard copies live outside the session.
 
 Questions use English phrase rules and up to three keyword-ranked excerpts. A match is a lead to investigate. Check dates and actual records. Individual notes and transcripts are limited to 1 MB. The engine indexes up to 12,000 source lines, each truncated to 640 characters. The latest 300 turns are available in the session.
 
 ## Troubleshooting
+
+If an assessment fails, keep the quick question. Check model availability, the model ID, account access and the network before trying again. Never put an API key into a prompt or diagnostic report. Close the panel or quit if necessary. Report only a fictional reproduction.
 
 If the shortcut fails, check the keyboard button in Check. Verify Accessibility access, try Services or paste instead. Reopen Counterexample after changing permissions. Use **Text only** for unexpected project matches. Quit to unregister the shortcut. Report persistent failures to the personal project using a fictional example.
 
@@ -85,8 +97,8 @@ Optional local checks use `CHECK_LOCAL_MODEL=1`, `CHECK_CONNECTIONS=1` and an au
 | --- | --- | --- |
 | Failure alerts | DEFERRED | Shortcut registration, stream and archive failures appear in the window. Add a silent-input warning. |
 | Runbook | PASS | Five recovery steps above. |
-| Diagnostics | DEFERRED | Provider errors and availability are visible. Add diagnostics for dropped audio without recording content. |
-| Rollback | PASS | Stop, pause, quit or replace the local app. No remote project writes. |
+| Diagnostics | DEFERRED | Provider errors and availability are visible. Review timing is logged without prompts. Add diagnostics for dropped audio without recording content. |
+| Rollback | PASS | Cancel, choose Apple Intelligence, forget the key, quit or replace the local app. No remote project writes. |
 | Peak load | DEFERRED | The test suite exercises 12,000 matching lines. Validate a full call with consent. |
 | Recurring correctness | DEFERRED | Pull requests run regression tests. Add a scheduled end-to-end check with synthetic audio. |
 | Ownership | PASS | Shaheer Shoaib owns the personal build and project. |

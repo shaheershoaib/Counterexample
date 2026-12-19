@@ -1,0 +1,73 @@
+import XCTest
+@testable import Engine
+
+final class ModelReviewTests: XCTestCase {
+    func testExactPreviewAndProviderIsolation() async throws {
+        let edited = "Evaluate what this prototype tested."
+        for provider in [ModelReview.Provider.openAI,.anthropic] {
+            let open = provider == .openAI
+            let model = open ? "gpt-test" : "claude-test"
+            let service = ModelReview { request in
+                XCTAssertEqual(request.url?.absoluteString,open ? "https://api.openai.com/v1/responses" : "https://api.anthropic.com/v1/messages")
+                XCTAssertEqual(request.httpMethod,"POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField:"Authorization"),open ? "Bearer fixture" : nil)
+                XCTAssertEqual(request.value(forHTTPHeaderField:"x-api-key"),open ? nil : "fixture")
+                let data = try XCTUnwrap(request.httpBody)
+                XCTAssertFalse(String(decoding:data,as:UTF8.self).contains("fixture"))
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                XCTAssertEqual(body["model"] as? String,model)
+                XCTAssertNil(body["tools"])
+                XCTAssertNil(body["system"])
+                if open {
+                    XCTAssertEqual(body["input"] as? String,edited)
+                    XCTAssertEqual(body["store"] as? Bool,false)
+                    return (200,Data(#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Review A"}]}]}"#.utf8))
+                }
+                XCTAssertEqual(body["messages"] as? [[String:String]],[["role":"user","content":edited]])
+                return (200,Data(#"{"content":[{"type":"text","text":"Review B"}]}"#.utf8))
+            }
+            let answer = try await service.review(provider:provider,model:model,apiKey:"fixture",preview:edited)
+            XCTAssertEqual(answer,open ? "Review A" : "Review B")
+        }
+    }
+
+    func testRejectsInvalidParametersAndSafeFailure() async {
+        let noCall = ModelReview { _ in XCTFail("Unexpected network"); throw CancellationError() }
+        for (model,key) in [("gpt-test",""),("gpt test","fixture"),("gpt-test","bad\nvalue")] {
+            do {
+                _ = try await noCall.review(provider:.openAI,model:model,apiKey:key,preview:"Check this")
+                XCTFail("Invalid request")
+            } catch {}
+        }
+        for status in [200,302,401,429,503] {
+            let service = ModelReview { _ in (status,Data("private content".utf8)) }
+            do {
+                _ = try await service.review(provider:.anthropic,model:"claude-test",apiKey:"sensitive",preview:"Check this")
+                XCTFail("Invalid response")
+            } catch {
+                XCTAssertFalse(error.localizedDescription.contains("sensitive"))
+                XCTAssertFalse(error.localizedDescription.contains("private"))
+            }
+        }
+    }
+
+    func testUnsupportedNumbersInAssessmentsAreRejected() async throws {
+        let model = ModelReview { _ in
+            (200,Data(#"{"content":[{"type":"text","text":"That requires 0.5 hours and costs $120."}]}"#.utf8))
+        }
+        do {
+            _ = try await model.review(provider:.anthropic,model:"claude-test",apiKey:"fixture",preview:"The prototype took 4 hours.")
+            XCTFail("An ungrounded estimate was shown")
+        } catch ModelReview.Failure.unsupported {}
+    }
+
+    func testLocalAssessmentWhenRequested() async throws {
+        guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
+        let local = ModelReview { _ in XCTFail("Local review used network"); throw CancellationError() }
+        let prompt = ModelReview.preview(claim:"A prototype took four hours. The live change should take that long too.",
+                                         evidence:["Prototype guide: The demo uses mock orders."])
+        let result = try await local.review(preview:prompt)
+        XCTAssertFalse(result.isEmpty)
+        print("Local synthetic review",result.prefix(520))
+    }
+}
