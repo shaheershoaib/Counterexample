@@ -1,40 +1,130 @@
 import AVFoundation
 import ScreenCaptureKit
 import Speech
+import Engine
 
 enum AudioSource: String, CaseIterable {
+    case both = "Both"
     case system = "Mac audio"
     case microphone = "Microphone"
+
+    var channels: [AudioSource] { self == .both ? [.microphone, .system] : [self] }
+    var instructions: String {
+        switch self {
+        case .both: return "Your microphone is labeled You. Other voices get estimated speaker labels. Mac audio includes all apps. Use headphones to avoid echoes."
+        case .system: return "Estimate speakers from all Mac audio. Your microphone stays off."
+        case .microphone: return "Hear the room through your microphone. Estimate individual speakers in the room, including you."
+        }
+    }
 }
 
-// The real-time audio callbacks never touch SwiftUI or retain recordings.
-private final class AudioPipe: NSObject, SCStreamOutput, SCStreamDelegate {
-    private let lock = NSLock()
-    private var target: SFSpeechAudioBufferRecognitionRequest?
-    var onDisconnect: (() -> Void)?
+// Each source has its own resampler, time line and on-device recognizer.
+final class SpeechLane {
+    enum Failure: Error { case missingModel }
+    private let speakers: Diarization?
+    private let analyzer: SpeechAnalyzer
+    private let input: AsyncStream<AnalyzerInput>.Continuation
+    private var results: Task<Void, Never>?
+    private var converter: AVAudioConverter?
+    private let format: AVAudioFormat
+    private let failure: () -> Void
 
-    func route(to request: SFSpeechAudioBufferRecognitionRequest?) {
-        lock.lock()
-        target = request
-        lock.unlock()
+    @MainActor
+    init(speakers: Diarization?, update: @escaping (String,Bool,Int?) -> Void, failure: @escaping () -> Void) async throws {
+        self.speakers = speakers
+        let transcriber = SpeechTranscriber(locale: Locale(identifier:"en-US"),preset:.timeIndexedProgressiveTranscription)
+        guard let target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:[transcriber]) else {
+            throw Failure.missingModel
+        }
+        format = target
+        self.failure = failure
+        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy:.bufferingOldest(256))
+        input = continuation
+        analyzer = SpeechAnalyzer(modules:[transcriber])
+        try await analyzer.prepareToAnalyze(in:target)
+        try await analyzer.start(inputSequence:stream)
+        results = Task {
+            do {
+                for try await result in transcriber.results {
+                    guard !Task.isCancelled else { return }
+                    let words = String(result.text.characters).trimmingCharacters(in:.whitespacesAndNewlines)
+                    guard result.isFinal, let speakers else { update(words,result.isFinal,nil); continue }
+                    let range = result.range
+                    let id = speakers.speaker(start:range.start.seconds,end:range.end.seconds)
+                    update(words,true,id)
+                }
+            } catch { if !Task.isCancelled { failure() } }
+        }
     }
 
-    func accept(_ buffer: AVAudioPCMBuffer) {
-        lock.lock()
-        target?.append(buffer)
-        lock.unlock()
+    // Called serially on the capture queue for this input.
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        if converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from:buffer.format,to:format)
+        }
+        let capacity = ceil(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 64
+        guard let converter, let pcm = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(capacity)) else {
+            failure()
+            return
+        }
+        var offered = false
+        var error: NSError?
+        let status = converter.convert(to:pcm,error:&error) { _, state in
+            if offered { state.pointee = .noDataNow; return nil }
+            offered = true
+            state.pointee = .haveData
+            return buffer
+        }
+        guard status != .error else { failure(); return }
+        guard pcm.frameLength > 0 else { return }
+        if let speakers {
+            let count = Int(pcm.frameLength)
+            if let data = pcm.int16ChannelData {
+                speakers.feed(UnsafeBufferPointer(start:data[0],count:count).map { Float($0) / 32768 },rate:format.sampleRate)
+            } else if let data = pcm.floatChannelData {
+                speakers.feed(Array(UnsafeBufferPointer(start:data[0],count:count)),rate:format.sampleRate)
+            }
+        }
+        if case .dropped = input.yield(AnalyzerInput(buffer:pcm)) { failure() }
     }
 
-    func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, buffer.isValid, buffer.dataReadiness == .ready else { return }
-        lock.lock()
-        target?.appendAudioSampleBuffer(buffer)
-        lock.unlock()
+    func finish() async throws {
+        await speakers?.finish()
+        input.finish()
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+        await results?.value
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async { [weak self] in self?.onDisconnect?() }
+    func cancel() {
+        speakers?.cancel()
+        results?.cancel()
+        input.finish()
+        Task { [analyzer] in await analyzer.cancelAndFinishNow() }
     }
+}
+
+private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
+    let lanes: [AudioSource:SpeechLane]
+    let disconnected: () -> Void
+    init(_ lanes: [AudioSource:SpeechLane], disconnected: @escaping () -> Void) {
+        self.lanes = lanes
+        self.disconnected = disconnected
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio || type == .microphone, sample.isValid, sample.dataReadiness == .ready,
+              sample.numSamples > 0, let lane = lanes[type == .audio ? .system : .microphone] else { return }
+        let frames = AVAudioFrameCount(sample.numSamples)
+        guard let desc = sample.formatDescription else { disconnected(); return }
+        let format = AVAudioFormat(cmAudioFormatDescription:desc)
+        guard let pcm = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames) else { disconnected(); return }
+        pcm.frameLength = frames
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample,at:0,frameCount:Int32(frames),
+                 into:pcm.mutableAudioBufferList) == noErr else { disconnected(); return }
+        lane.feed(pcm)
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) { disconnected() }
 }
 
 @MainActor
@@ -43,169 +133,128 @@ final class Listening: ObservableObject {
     @Published private(set) var partial = ""
     @Published var problem: String?
     private var run = UUID()
-    private var cycle = UUID()
-
-    private var pipe: AudioPipe?
+    private(set) var lanes: [AudioSource:SpeechLane] = [:]
+    private var pending: [AudioSource:String] = [:]
+    private var output: CaptureOutput?
     private var stream: SCStream?
     private var engine: AVAudioEngine?
-    private var recognizer: SFSpeechRecognizer?
-    private var recognition: SFSpeechRecognitionTask?
-    private var quiet: Task<Void, Never>?
-    private var renew: Task<Void, Never>?
-    private var consumed = 0
-    var onTurn: ((String) -> Void)?
+    var onTurn: ((AudioSource,String,Int?) -> Void)?
+
+    func prepare(_ selected: AudioSource, modelURL: URL? = Bundle.main.url(forResource:"Speakers",withExtension:"mlmodelc")) async throws {
+        let token = run
+        guard await SpeechTranscriber.installedLocales.contains(where:{ $0.identifier.replacingOccurrences(of:"-",with:"_") == "en_US" }) else {
+            throw SpeechLane.Failure.missingModel
+        }
+        for source in selected.channels {
+            guard token == run else { throw CancellationError() }
+            var speakers: Diarization?
+            let separate = source == .system || selected == .microphone
+            if separate, let modelURL {
+                speakers = await Task.detached { try? Diarization(url:modelURL) }.value
+                guard token == run else { throw CancellationError() }
+            }
+            if separate && speakers == nil { problem = "Speaker estimates unavailable. Showing the audio source instead." }
+            let lane = try await SpeechLane(speakers:speakers,update: { [weak self] words, final, voice in
+                guard let self, token == self.run else { return }
+                self.pending[source] = final ? nil : words
+                self.partial = selected.channels.compactMap { key in
+                    self.pending[key].map { key.rawValue + " · " + $0 }
+                }.joined(separator:"\n")
+                if final && !words.isEmpty { self.onTurn?(source,words,voice) }
+            },failure:{ [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.run == token else { return }
+                    self.fail("Couldn’t transcribe \(source.rawValue). Check the device or try one audio source.")
+                }
+            })
+            guard token == run else { lane.cancel(); throw CancellationError() }
+            lanes[source] = lane
+        }
+    }
 
     func start(_ selected: AudioSource) {
         guard status == nil else { return }
         problem = nil
-
         status = "Starting…"
         let token = UUID()
         run = token
         Task {
-            let authorization = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-            }
-            guard token == run else { return }
-            guard authorization == .authorized else {
-                return fail("Allow Speech Recognition for Counterexample in System Settings, or paste a turn.")
-            }
-            guard let speech = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
-                  speech.isAvailable, speech.supportsOnDeviceRecognition else {
-                return fail("On-device US English speech is unavailable. Try again later or paste a turn.")
-            }
-            recognizer = speech
-            let output = AudioPipe()
-            pipe = output
-            output.onDisconnect = { [weak self] in
-                guard let self, self.run == token else { return }
-                self.fail("Mac audio stopped. Check System Audio Recording permission and try again.")
-            }
+            var message = "Couldn’t start on-device US English transcription. Check installed speech models or try a single input."
             do {
-                switch selected {
-                case .system:
-                    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                if selected != .system {
+                    let allowed = await AVCaptureDevice.requestAccess(for:.audio)
                     guard token == run else { return }
-                    guard let display = content.displays.first else { return fail("No available display for Mac audio.") }
+                    guard allowed else { return fail("Allow Microphone access in System Settings or choose Mac audio.") }
+                }
+                try await prepare(selected)
+                guard token == run else { return }
+                if selected == .microphone, let lane = lanes[.microphone] {
+                    message = "Couldn’t start the microphone. Check the selected audio input."
+                    let mic = AVAudioEngine()
+                    let node = mic.inputNode
+                    let format = node.outputFormat(forBus:0)
+                    guard format.sampleRate > 0, format.channelCount > 0 else { return fail(message) }
+                    node.installTap(onBus:0,bufferSize:1024,format:format) { buffer,_ in lane.feed(buffer) }
+                    engine = mic
+                    try mic.start()
+                } else {
+                    message = "Mac audio unavailable. Check Screen & System Audio Recording access, then reopen Counterexample."
+                    let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+                    guard token == run else { return }
+                    guard let display = content.displays.first else { return fail("No display for Mac audio.") }
                     let config = SCStreamConfiguration()
                     config.capturesAudio = true
+                    config.captureMicrophone = selected == .both
                     config.excludesCurrentProcessAudio = true
                     config.sampleRate = 16000
                     config.channelCount = 1
                     config.width = 2
                     config.height = 2
-                    config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
-                    let filter = SCContentFilter(display: display, excludingWindows: [])
-                    let capture = SCStream(filter: filter, configuration: config, delegate: output)
-                    try capture.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "Counterexample.Audio"))
+                    config.minimumFrameInterval = CMTime(value:1,timescale:1)
+                    let sink = CaptureOutput(lanes) { [weak self] in
+                        DispatchQueue.main.async {
+                            guard let self, self.run == token else { return }
+                            self.fail("Audio stopped. Check your inputs and restart listening.")
+                        }
+                    }
+                    output = sink
+                    let filter = SCContentFilter(display:display,excludingWindows:[])
+                    let capture = SCStream(filter:filter,configuration:config,delegate:sink)
+                    let queue = DispatchQueue(label:"Counterexample.Audio")
+                    try capture.addStreamOutput(sink,type:.audio,sampleHandlerQueue:queue)
+                    if selected == .both { try capture.addStreamOutput(sink,type:.microphone,sampleHandlerQueue:queue) }
                     stream = capture
                     try await capture.startCapture()
                     guard token == run else { try? await capture.stopCapture(); return }
-                case .microphone:
-                    let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-                    guard token == run else { return }
-                    guard allowed else { return fail("Allow Microphone access in System Settings, or paste a turn.") }
-                    let mic = AVAudioEngine()
-                    let node = mic.inputNode
-                    let format = node.outputFormat(forBus: 0)
-                    guard format.sampleRate > 0 && format.channelCount > 0 else { return fail("No microphone available.") }
-                    node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in output.accept(buffer) }
-                    engine = mic
-                    try mic.start()
                 }
                 status = selected.rawValue
-                recognize()
             } catch {
-                guard token == run else { return }
-                fail(selected == .system
-                    ? "Mac audio unavailable. Check Screen & System Audio Recording permission, then reopen the app."
-                    : "Couldn’t start the microphone. Check the selected audio input.")
+                if token == run { fail(message) }
             }
         }
-    }
-
-    private func recognize() {
-        guard let recognizer, let pipe, status != nil else { return }
-        let id = UUID()
-        cycle = id
-        consumed = 0
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = true
-        request.addsPunctuation = true
-        request.taskHint = .dictation
-        pipe.route(to: request)
-        recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            let words = result?.bestTranscription.formattedString
-            let final = result?.isFinal ?? false
-            DispatchQueue.main.async {
-                guard let self, self.cycle == id else { return }
-                if let words {
-                    self.partial = words.split(whereSeparator: \.isWhitespace).dropFirst(self.consumed).joined(separator: " ")
-                    self.quiet?.cancel()
-                    if !self.partial.isEmpty {
-                        self.quiet = Task {
-                            do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
-                            if self.cycle == id { self.flush() }
-                        }
-                    }
-                    if self.partial.count >= 390 { self.flush() }
-                }
-                if final { self.rotate() }
-                else if let error {
-                    let problem = error as NSError
-                    if problem.domain == "kAFAssistantErrorDomain" && problem.code == 1110 {
-                        self.rotate()
-                    } else { self.fail("Speech recognition stopped. Check your audio and restart listening.") }
-                }
-            }
-        }
-        renew?.cancel()
-        renew = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(50)) } catch { return }
-            guard let self, self.cycle == id else { return }
-            self.rotate()
-        }
-    }
-
-    private func flush() {
-        guard !partial.isEmpty else { return }
-        consumed += partial.split(whereSeparator: \.isWhitespace).count
-        onTurn?(partial)
-        partial = ""
-    }
-
-    private func rotate() {
-        flush()
-        cycle = UUID()
-        recognition?.cancel()
-        recognize()
     }
 
     func stop(keepLast: Bool = true) {
-        if keepLast { flush() }
         run = UUID()
-        cycle = UUID()
-        quiet?.cancel()
-        renew?.cancel()
-        pipe?.route(to: nil)
-        pipe?.onDisconnect = nil
-        pipe = nil
-        recognition?.cancel()
-        recognition = nil
-        recognizer = nil
         if let stream { Task { try? await stream.stopCapture() } }
         stream = nil
-        engine?.inputNode.removeTap(onBus: 0)
+        output = nil
+        engine?.inputNode.removeTap(onBus:0)
         engine?.stop()
         engine = nil
-        status = nil
+        lanes.values.forEach { $0.cancel() }
+        lanes.removeAll()
+        if keepLast {
+            for (source,text) in pending where !text.isEmpty { onTurn?(source,text,nil) }
+        }
+        pending.removeAll()
         partial = ""
+        status = nil
         onTurn = nil
     }
 
-    private func fail(_ reason: String) {
+    private func fail(_ message: String) {
         stop()
-        problem = reason
+        problem = message
     }
 }

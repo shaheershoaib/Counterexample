@@ -8,8 +8,8 @@
     <key>CFBundleExecutable</key><string>Counterexample</string>
     <key>CFBundleIconFile</key><string>Counterexample.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.2.0</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>0.3.0</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSUIElement</key><true/>
@@ -17,7 +17,7 @@
     <key>NSCalendarsFullAccessUsageDescription</key><string>Match an active call to a calendar event. Counterexample only reads event details.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Turn meeting audio into questions using on-device English speech recognition.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Listen to the microphone when you choose it for an in-person meeting.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Include your voice when you choose Both or Microphone and start listening.</string>
     <key>NSAudioCaptureUsageDescription</key><string>Listen to remote participants through Mac audio when you start listening.</string>
     <key>NSScreenCaptureUsageDescription</key><string>Capture audio from other apps for live questions. Counterexample does not use screen images.</string>
 </dict>

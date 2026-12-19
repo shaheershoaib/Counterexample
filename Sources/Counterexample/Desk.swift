@@ -4,6 +4,13 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class Desk: ObservableObject {
+    @Published var current = Conversation()
+    @Published var records: [Conversation] = []
+    @Published var retaining = true
+    @Published var browsingHistory = false
+    @Published var historyError = ""
+    var store: HistoryStore?
+    var recallEnabled = false
     @Published var meeting = Meeting()
     @Published var example = false
     @Published var paused = false
@@ -42,7 +49,7 @@ final class Desk: ObservableObject {
     @Published var modelStatus = ""
     @Published var indexing = false
     @Published var sourceNames: [String] = []
-    @Published var input: AudioSource = .system
+    @Published var input: AudioSource = .both
     @Published var modal: Sheet?
     let audio = Listening()
     private var generation: Task<Void, Never>?
@@ -50,7 +57,7 @@ final class Desk: ObservableObject {
     private var session = UUID()
 
     enum Sheet: String, Identifiable {
-        case sources, replay, listen
+        case sources, replay, listen, project
         var id: String { rawValue }
     }
     enum Pane: String, CaseIterable {
@@ -62,6 +69,10 @@ final class Desk: ObservableObject {
     }
 
     func reset(sample: Bool = false, switching: Bool = false) {
+        audio.stop()
+        current = Conversation()
+        recallEnabled = false
+        retaining = true
         if !switching { detector.ignoreCurrent() }
         cancelLookups()
         client = nil
@@ -77,7 +88,6 @@ final class Desk: ObservableObject {
         replaying = false
         callStart = Date()
         revision = UUID()
-        audio.stop(keepLast: false)
         audio.problem = nil
         generation?.cancel()
         importer?.cancel()
@@ -102,17 +112,25 @@ final class Desk: ObservableObject {
         hear(text, force: true)
     }
 
-    func hear(_ text: String, force: Bool = false) {
+    func hear(_ text: String, force: Bool = false, speaker: Speaker = .typed, voice: Int? = nil) {
+        if meeting.replayPosition > 0 && !example { reset() }
+        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        if meeting.turns.isEmpty && client == nil { callStart = Date() }
         let old = meeting.cue?.id
-        meeting.hear(text, force: force)
+        meeting.hear(text,force:force,speaker:speaker,voice:voice)
+        if retaining && !example, let turn = meeting.turns.last {
+            if current.turns.isEmpty { current.started = callStart }
+            current.turns.append(turn)
+            current.updated = Date()
+        }
         inferProject(from:text)
         if meeting.cue?.id != old { refresh() }
+        checkpoint()
     }
 
     func advance() {
         let old = meeting.cue?.id
         meeting.advance()
-        if meeting.pending.isEmpty && !example { replaying = false }
         if meeting.cue?.id != old { refresh() }
     }
 
@@ -128,6 +146,8 @@ final class Desk: ObservableObject {
         modelStatus = ""
         refining = false
         guard let cue = meeting.cue else { return }
+        remember(cue.question)
+        let speaker = meeting.cueTurn?.label(meeting.names) ?? "Others"
         guard OnDevice.ready else {
             modelStatus = "Local rules only. Apple Intelligence is unavailable."
             return
@@ -138,10 +158,10 @@ final class Desk: ObservableObject {
         generation = Task { [weak self] in
             do {
                 try await Task.sleep(for: .milliseconds(180))
-                let response = try await OnDevice.question(cue: cue, context: context, mode: mode)
+                let response = try await OnDevice.question(cue: cue, context: context, mode: mode, speaker:speaker)
                 guard !Task.isCancelled, let self, self.meeting.cue?.id == cue.id else { return }
                 self.refining = false
-                if let response, response != cue.question { self.alternative = response }
+                if let response, response != cue.question { self.alternative = response; self.remember(response) }
                 else { self.modelStatus = "No alternate wording this time." }
             } catch {
                 guard !Task.isCancelled, self?.meeting.cue?.id == cue.id else { return }
@@ -152,10 +172,104 @@ final class Desk: ObservableObject {
     }
 
     func begin() {
-        if example || ended { reset() }
+        if example || ended || meeting.replayPosition > 0 { reset() }
         modal = nil
-        audio.onTurn = { [weak self] in self?.hear($0) }
+        let selected = input
+        var mapping: [Int:Int] = [:]
+        audio.onTurn = { [weak self] source,text,slot in
+            guard let self else { return }
+            if let slot, mapping[slot] == nil { mapping[slot] = self.nextVoice }
+            self.hear(text,speaker:source == .system ? .others : selected == .both ? .you : .room,voice:slot.flatMap { mapping[$0] })
+        }
         audio.start(input)
+    }
+
+    func openHistory(_ archive: HistoryStore) {
+        store = archive
+        do {
+            records = try archive.load()
+            if archive.unreadable > 0 { historyError = "\(archive.unreadable) meetings couldn’t be opened." }
+        } catch { historyError = "History unavailable. Check Keychain access and reopen Counterexample." }
+    }
+
+    @discardableResult
+    func write(_ record: Conversation) -> Bool {
+        guard let store else { return false }
+        do {
+            try store.save(record)
+            if let index = records.firstIndex(where:{ $0.id == record.id }) { records[index] = record }
+            else { records.insert(record,at:0) }
+            return true
+        } catch {
+            historyError = "Couldn’t save meeting history. Check Keychain access and disk space."
+            return false
+        }
+    }
+
+    func checkpoint() {
+        guard retaining, !example, !replaying, !current.turns.isEmpty else { return }
+        current.saved = meeting.saved
+        current.names = meeting.names
+        if records.first(where:{ $0.id == current.id }) != current { write(current) }
+    }
+
+    func remember(_ question: String) {
+        guard retaining, !example, !replaying, !current.turns.isEmpty,
+              !current.questions.contains(question) else { return }
+        current.questions.append(question)
+        checkpoint()
+    }
+
+    func bookmark(_ question: String) {
+        if meeting.saved.contains(question) { meeting.unsave(question) }
+        else { meeting.save(question); notify("Saved") }
+        checkpoint()
+    }
+
+    var nextVoice: Int {
+        max(current.voices.max() ?? 0,meeting.turns.compactMap(\.voice).max() ?? 0) + 1
+    }
+
+    func rename(_ id: UUID, voice: Int, name: String) {
+        let clean = String(name.split(whereSeparator:\.isWhitespace).joined(separator:" ").prefix(48))
+        if id == current.id {
+            meeting.names[voice] = clean.isEmpty ? nil : clean
+            current.names = meeting.names
+            checkpoint()
+            refresh()
+        } else if var record = records.first(where:{ $0.id == id }) {
+            record.names[voice] = clean.isEmpty ? nil : clean
+            if write(record) { updateRecall() }
+        }
+    }
+
+    func assign(_ id: UUID, turn: UUID, voice: Int?) {
+        if id == current.id {
+            meeting.assign(turn,voice:voice)
+            if let i = current.turns.firstIndex(where:{ $0.id == turn }) { current.turns[i].voice = voice }
+            checkpoint()
+            refresh()
+        } else if var record = records.first(where:{ $0.id == id }),
+                  let i = record.turns.firstIndex(where:{ $0.id == turn }) {
+            record.turns[i].voice = voice
+            if write(record) { updateRecall() }
+        }
+    }
+
+    func deleteMeeting(_ id: UUID) {
+        guard let store else { return }
+        do {
+            try store.remove(id)
+            records.removeAll { $0.id == id }
+            if id == current.id {
+                retaining = false
+                current.turns = []
+                current.questions = []
+                current.saved = []
+                current.names = [:]
+            }
+            updateRecall()
+        } catch { historyError = "Couldn’t delete this meeting." }
     }
 
     func copy(_ value: String) {
@@ -226,11 +340,25 @@ final class Desk: ObservableObject {
         rebuild()
     }
 
+    func updateRecall() {
+        let available = records.filter { $0.id != current.id }
+        let before = min(appointment?.start ?? callStart,callStart)
+        meeting.recall = Recall(available,scope:recallEnabled ? current.project : nil,before:before)
+        sourceNames = (manualSources + foundSources).map(\.0) + meeting.recall.sources
+        if meeting.cue != nil {
+            meeting.reconsider()
+            refresh()
+        } else if let turn = meeting.turns.last, meeting.recall.suggest(turn.text) != nil {
+            meeting.reconsider()
+            refresh()
+        }
+    }
+
     func rebuild() {
         let token = UUID()
         revision = token
         let files = manualSources + foundSources
-        sourceNames = files.map(\.0)
+        sourceNames = files.map(\.0) + meeting.recall.sources
         indexing = !files.isEmpty
         if files.isEmpty {
             install(Coach())
@@ -267,6 +395,8 @@ final class Desk: ObservableObject {
         feedback = ""
         contextNote = "Automatic sources off for this meeting"
         holdContext = true
+        recallEnabled = false
+        updateRecall()
         rebuild()
     }
 }

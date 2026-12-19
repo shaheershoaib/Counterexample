@@ -3,6 +3,58 @@ import Engine
 import Foundation
 
 extension Desk {
+    static func localScope(_ name: String) -> String {
+        "custom:" + name.split(whereSeparator:\.isWhitespace).joined(separator:" ").lowercased().prefix(80)
+    }
+
+    var customProjects: [String] {
+        Array(Set(records.compactMap(\.project).filter { $0.hasPrefix("custom:") }
+            .map { String($0.dropFirst(7)) })).sorted()
+    }
+
+    var availableScopes: [String] {
+        let known = projects.compactMap { MeetingContext.scope($0,projects:projects,repositories:repositories) }
+        return Set(known + records.compactMap(\.project)).sorted()
+    }
+
+    func setLocalProject(_ name: String) {
+        let scope = Self.localScope(name)
+        guard scope.count > 7 else { return }
+        move(current.id,to:scope)
+    }
+
+    func move(_ id: UUID, to scope: String?) {
+        if id == current.id {
+            clearSources()
+            current.project = scope
+            contextNote = scope == nil ? "Local history unlinked" : "Using local meeting history"
+            recallEnabled = scope != nil && !ended
+            updateRecall()
+            checkpoint()
+        } else if var record = records.first(where:{ $0.id == id }) {
+            record.project = scope
+            if write(record) { updateRecall() }
+        }
+    }
+
+    // A manually named project never authorizes a connected lookup.
+    func linkLocalMatch(_ title: String) -> Bool {
+        let terms = title.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator:" ")
+        let matches = customProjects.filter { project in
+            let key = project.split { !$0.isLetter && !$0.isNumber }.joined(separator:" ")
+            return key.count >= 3 && (" " + terms + " ").contains(" " + key + " ")
+        }
+        guard !matches.isEmpty else { return false }
+        if matches.count == 1, let match = matches.first,
+           MeetingContext.identifiers(in:title,projects:projects).subtracting([MeetingContext.key(for:match) ?? ""]).isEmpty {
+            setLocalProject(match)
+        } else {
+            move(current.id,to:nil)
+            feedback = "Several projects match. Select one to link meeting history."
+        }
+        return true
+    }
+
     func chooseFolder() {
         if localRoot != nil {
             localRoot = nil
@@ -26,7 +78,7 @@ extension Desk {
     }
 
     var readyForDetection: Bool {
-        !example && !replaying && !paused && modal == nil && (ended || (meeting.history.isEmpty && draft.isEmpty &&
+        !example && !replaying && !paused && !browsingHistory && modal == nil && (ended || (meeting.history.isEmpty && draft.isEmpty &&
           manualSources.isEmpty && project == nil && audio.status == nil && !holdContext))
     }
 
@@ -79,7 +131,7 @@ extension Desk {
     }
 
     func finishCall() {
-        audio.stop(keepLast:false)
+        audio.stop()
         if modal == .listen { modal = nil }
         meeting.dismiss()
         refresh()
@@ -89,7 +141,7 @@ extension Desk {
         client = nil
         ended = true
         cancelLookups()
-        feedback = "Call ended. Copy saved questions before the next call."
+        feedback = retaining && !current.turns.isEmpty && historyError.isEmpty ? "Call ended. Open History to review it." : "Call ended."
     }
 
     func cancelLookups() {
@@ -135,6 +187,8 @@ extension Desk {
         if meeting.history.isEmpty {
             meeting.mode = event.title.range(of:#"(?i)\b(demo|walkthrough|review|uat)\b"#,options:.regularExpression) == nil ? .discovery : .demo
         }
+        current.title = event.title
+        if linkLocalMatch(event.title) { return }
         if MeetingContext.identifiers(in:event.title,projects:projects).count > 1 {
             selectProject(nil)
             feedback = "Several projects match. Choose one to use its sources."
@@ -158,6 +212,7 @@ extension Desk {
     func inferProject(from text: String) {
         guard !example, !replaying, !checking, !ended, !paused, !holdContext,
               choices.isEmpty, project == nil, !fetching else { return }
+        if linkLocalMatch(text) { return }
         if let name = match(text) { selectProject(name,automatic:true) }
     }
 
@@ -174,6 +229,9 @@ extension Desk {
         let token = contextID
         holdContext = !automatic
         project = name
+        current.project = MeetingContext.scope(name,projects:projects,repositories:repositories)
+        recallEnabled = current.project != nil && !ended
+        checkpoint()
         feedback = ""
         foundSources = []
         if !automatic { appointment = nil; choices = [] }
@@ -183,7 +241,7 @@ extension Desk {
         }
         // Immediately withdraw stale evidence, even while re-indexing manual notes.
         meeting.coach = Coach()
-        if meeting.cue != nil { meeting.reconsider(); refresh() }
+        updateRecall()
         rebuild()
         guard let name, let key = MeetingContext.key(for:name) else {
             contextNote = automatic ? "Meeting agenda only" : "Automatic sources off for this meeting"
@@ -221,8 +279,11 @@ extension Desk {
     }
 
     func startReplay(_ text: String) {
-        audio.stop(keepLast:false)
-        cancelLookups()
+        let sources = manualSources
+        reset()
+        manualSources = sources
+        holdContext = true
+        rebuild()
         replaying = true
         client = nil
         meeting.queue(text)

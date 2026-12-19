@@ -13,3 +13,5 @@ Transcripts/
 *.m4a
 *.wav
 *.log
+*.aiff
+*.meeting

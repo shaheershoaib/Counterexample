@@ -22,6 +22,7 @@ final class Lifetime: NSObject, NSApplicationDelegate {
     private var monitor: Task<Void,Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        desk.openHistory(.local())
         NSApp.setActivationPolicy(.accessory)
         item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         if let button = item.button {
@@ -128,7 +129,7 @@ final class Lifetime: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         monitor?.cancel()
         desk.cancelLookups()
-        desk.audio.stop(keepLast:false)
+        desk.audio.stop()
     }
 }
 

@@ -6,24 +6,32 @@ A menu bar companion for macOS 26 by **Shaheer Shoaib**. One question stays in v
 
 1. Open Counterexample. Click the speech bubble in the menu bar to open or hide it. After the first launch of a new version the panel stays closed at startup. Select **Open at login** in the three-dot menu if you want it available after signing in.
 2. Join a call. The menu bar shows **Call** once a supported app has sustained two-way audio activity. Counterexample checks your calendar and looks for a matching project. If more than one event fits, choose one. Use **Project** to correct a match or turn automatic sources off for this meeting.
-3. For live suggestions, get everyone's consent, click **Listen** and choose **Mac audio** for remote speakers or **Microphone** for the room. Click **Start listening**. The menu bar shows **Listening**. Mac audio includes other apps and excludes your microphone. Share just the demo window to keep questions private.
+3. Get everyone's consent. Choose **Listen**, leave **Both** selected, then **Start listening**. Your mic is **You**. Other voices come from Mac audio, including other apps. Wear headphones to prevent echo. Choose **Mac audio** for remote audio alone or **Microphone** to separate voices in the room. Share just your demo window.
 4. Check the suggested question and its evidence before using it. Pin the panel to bring it forward for new voice questions. **AI wording** offers an alternative when Apple Intelligence is available. Save or dismiss questions as you go.
-5. Click **Stop** to stop listening. Right-click the speech bubble for quick controls, including stop, pause detection and quit. Hiding the panel leaves the session running. Copy saved questions before the next call, **End and clear**, or quitting.
+5. Click **Stop** to stop listening. Right-click the speech bubble for quick controls, including stop, pause detection and quit. Hiding the panel leaves the session running. Choose **End meeting** between clients. Open **History** to search or delete saved meetings.
 
-**No audio needed.** Type a comment and press Return. Try "We always approve refunds automatically" in Discovery. Demo focuses on disputed details. Discovery explores exceptions. The practice call in the three-dot menu uses fictional camping reservations. **Replay transcript** steps through a pasted transcript one turn at a time. Start fresh to keep earlier context out of a replay.
+**No audio needed.** Type a comment and press Return. Try "We always approve refunds automatically" in Discovery. Demo focuses on disputed details. Discovery explores exceptions. The practice call in the three-dot menu uses fictional camping reservations. **Replay transcript** steps through a pasted transcript one turn at a time. Replays keep manual references but exclude meeting history and connected evidence.
+
+## Speakers and history
+
+- **Transcript** shows who spoke. Click **Speaker 1** to enter a name, confirm a suggested introduction, clear a name, or change just that line. Changes work in **History** too. Names apply to one meeting. Stopping and restarting audio starts a new set of estimates. Short replies, fast handoffs, overlap, echo and background audio can cause missing or incorrect labels. Verify before attributing a decision.
+- **Save history on this Mac** starts on for each new meeting. Turn it off before speaking or typing for an unsaved session. Saved meetings include typed comments, transcript text, speaker labels, the meeting title, project, questions and bookmarks. The live view holds 300 turns. History keeps saved text beyond that window, up to 4,000 characters per turn. Practice and replay sessions stay out of history. No recordings or voice profiles are saved.
+- Each saved meeting is encrypted with AES-GCM under the current user's Application Support/Counterexample/History directory. The key is in the local Keychain. Replacing an ad hoc signed build may prompt for Keychain access. An inaccessible key prevents opening history. There is no cloud recovery. Delete removes the local meeting file. It cannot remove copies from backups or the clipboard. Deleting an active meeting stops saving it. End it to clear live text.
+- Internal meetings, client demos and discovery calls can share evidence through a matching project. **Project > Set a local project** links calls without needing a repository. Use a distinct project name. Correct a past meeting from **History**. An ambiguous project stem does not link history. **Clear sources** withdraws active evidence. Unlink a saved meeting separately in History.
+- The app looks for decision phrases and open issues in up to 30 earlier meetings for the same project, retaining up to 400 candidate excerpts. It compares topic words, weekdays and numbers. Inspect the date, speaker and original quote in **Evidence**. These are prompts to check a possible change, not an authoritative record.
 
 ## Detection and scope
 
 The app samples Core Audio activity flags every three seconds. It checks supported Zoom, Teams, Webex, FaceTime, Slack and browser process families. A calendar event alone cannot start a meeting. Audio or video playback alongside unrelated microphone use can look like a call. Muted calls, individual browser helpers and unusual routing can be missed. **Check calendar** works manually.
 
-Detected sessions stop listening and clear active sources on a confirmed app switch, sustained inactivity (about 12 seconds), or the scheduled end. If an event overruns, start listening again. Calls within the same app without a gap can look like one conversation. Always use **End and clear** between clients. Manual sessions remain under your control. Uncopied questions and recent turns are in memory only and can disappear when the next automatic session starts.
+Detected sessions stop listening and clear active sources on a confirmed app switch, sustained inactivity (about 12 seconds), or the scheduled end. If an event overruns, start listening again. Calls within the same app without a gap can look like one conversation. Always use **End meeting** between clients. Manual sessions remain under your control. Unsaved sessions disappear when a new session starts.
 
 ## What is read
 
 - The signed-in GitHub CLI supplies up to 100 recently pushed repositories. The app uses their names for matching. It skips forks, archives and conflicting owners when selecting recent pull requests. Duplicate names across owners are excluded. Optional **Include local projects** reads selected project guides and Markdown notes from a folder you pick, for this run only.
 - A detected call or manual check reads the current primary Google Calendar through the installed Codex CLI. A previously authorized local calendar can serve as a fallback. With no project match, the meeting title and filtered agenda can still help. A distinctive project name in a typed or spoken turn can also trigger a match.
 - Matching can send a short project keyword to the signed-in search providers. Slack searches joined channels and excludes direct messages. Calendar looks for earlier related descriptions. Granola history requires an authorized connector with compatible results. You can still paste a Granola transcript. GitHub reads use the account already active in the CLI. Missing tools or permissions reduce coverage.
-- The app uses a short-lived read-only Codex app-server thread for connector calls. It does not ask a remote model to reason about the meeting. The CLI and services have their own data and logging policies. The app requests on-device US English speech recognition and keeps questions and evidence in memory. It does not send transcripts as search queries, save recordings, send messages or write to project services. Clipboard copies live outside the session.
+- The app uses a short-lived read-only Codex app-server thread for connector calls. It does not ask a remote model to reason about the meeting. The CLI and services have their own data and logging policies. The app requests on-device US English speech recognition and keeps source documents in memory. It does not send transcripts as search queries, save recordings, send messages or write to project services. Clipboard copies live outside the session.
 
 Questions use English phrase rules and up to three keyword-ranked excerpts. A match is a lead to investigate. Check dates and actual records. Individual notes and transcripts are limited to 1 MB. The engine indexes up to 12,000 source lines, each truncated to 640 characters. The latest 300 turns are available in the session.
 
@@ -37,11 +45,21 @@ Questions use English phrase rules and up to three keyword-ranked excerpts. A ma
 
 ## Development
 
-Use Swift 6.2 and the macOS 26 SDK. Run `swift test` and `./build.sh`. The latter creates an ad hoc signed build in `dist/Counterexample.app`. The private pull request workflow runs both. Optional local checks use `CHECK_LOCAL_MODEL=1`, `CHECK_CONNECTIONS=1` and an authorized project keyword in `CHECK_PROJECT`. Never enable those in CI. Connection checks only report counts and availability.
+Use Swift 6.2 and the macOS 26 SDK. Run `swift test` and `./build.sh`. SwiftPM pins [FluidAudio](https://github.com/FluidInference/FluidAudio) with the diarizer trait. The build script checks the pinned [LS-EEND Core ML](https://huggingface.co/FluidInference/ls-eend-coreml) files against SHA-256 and bundles the model with both license notices. No speaker model download happens during a meeting. The script produces an ad hoc signed app in `dist/Counterexample.app`. The private pull request workflow runs both. To exercise both lanes and returning remote speakers on a Mac with the US English speech model installed, run these synthetic fixtures after building.
+
+```sh
+folder=$(mktemp -d)
+say -v Samantha -o "$folder/one.aiff" 'We promised to deliver the new report on Friday.'
+say -v Daniel -o "$folder/two.aiff" 'The customer is asking us to change the deadline to Monday.'
+say -v Samantha -o "$folder/three.aiff" 'Please check if the billing address is still missing on the order.'
+SYNTHETIC_VOICES="$folder" swift test --filter ListeningTests
+```
+
+Optional local checks use `CHECK_LOCAL_MODEL=1`, `CHECK_CONNECTIONS=1` and an authorized project keyword in `CHECK_PROJECT`. Never enable those in CI. Connection checks only report counts and availability.
 
 | Pilot check | Status | Evidence or follow-up |
 | --- | --- | --- |
-| Failure alerts | DEFERRED | Stream problems appear in the window. Add a silent-input warning. |
+| Failure alerts | DEFERRED | Stream and archive failures appear in the window. Add a silent-input warning. |
 | Runbook | PASS | Five recovery steps above. |
 | Diagnostics | DEFERRED | Provider errors and availability are visible. Add diagnostics for dropped audio without recording content. |
 | Rollback | PASS | Stop, pause, quit or replace the local app. No remote project writes. |

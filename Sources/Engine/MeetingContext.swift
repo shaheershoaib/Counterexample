@@ -28,6 +28,15 @@ public enum MeetingContext {
         return winners.count == 1 ? winners.first?.name : nil
     }
 
+    // Only an exact selection may link two meetings. A client stem alone is insufficient.
+    public static func scope(_ project: String?, projects: [String], repositories: [String]) -> String? {
+        guard let name = project?.lowercased(), !name.isEmpty,
+              projects.filter({ $0.lowercased() == name }).count == 1 else { return nil }
+        let matches = Set(repositories.map { $0.lowercased() }.filter { $0.split(separator:"/").last.map(String.init) == name })
+        guard matches.count <= 1 else { return nil }
+        return matches.first.map { "github:" + $0 } ?? "local:" + name
+    }
+
     public static func prior(_ notes: [(String, Date, String)], project: String, projects: [String], before: Date) -> [(String, String)] {
         let past = notes.filter { $0.1 < before }.sorted { $0.1 > $1.1 }
         var result: [(String, String)] = []

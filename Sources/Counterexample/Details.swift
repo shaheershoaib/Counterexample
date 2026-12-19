@@ -48,11 +48,8 @@ struct Details: View {
                             .font(.caption).foregroundStyle(.secondary)
                     case .transcript:
                         if desk.meeting.history.isEmpty { Text("Your conversation will appear here, newest first.") }
-                        ForEach(Array(desk.meeting.history.enumerated().reversed()), id: \.offset) { i, text in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text("\(i+1)").monospacedDigit().foregroundStyle(.secondary)
-                                Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                            }
+                        ForEach(desk.meeting.turns.reversed()) { turn in
+                            TranscriptLine(desk:desk,record:desk.current,turn:turn)
                         }
                     case .saved:
                         if desk.meeting.saved.isEmpty { Text("Bookmark a question to keep it here until you end the meeting.") }
@@ -60,7 +57,7 @@ struct Details: View {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                 Spacer()
-                                Button { desk.meeting.unsave(text) } label: { Image(systemName: "bookmark.slash") }
+                                Button { desk.bookmark(text) } label: { Image(systemName: "bookmark.slash") }
                                     .accessibilityLabel("Remove saved question")
                             }
                         }
@@ -86,11 +83,14 @@ struct EntrySheet: View {
                 Picker("Audio source", selection: $desk.input) {
                     ForEach(AudioSource.allCases, id: \.self) { input in Text(input.rawValue) }
                 }.pickerStyle(.segmented).labelsHidden()
-                Text(desk.input == .system
-                     ? "Transcribes sound from all apps, including remote speakers. Mac audio excludes your microphone. macOS may ask for screen recording access. No video frames are used."
-                     : "Transcribes what your microphone hears. For a call through headphones, choose Mac audio instead.")
+                Text(desk.input.instructions)
+                Toggle("Save transcript and questions to History",isOn:$desk.retaining).disabled(!desk.meeting.turns.isEmpty)
                 Text("Get everyone’s consent before starting. Share only the demo window so your questions stay private.").fontWeight(.medium)
                 Text("US English · On-device speech recognition · No audio files saved").font(.caption).foregroundStyle(.secondary)
+            case .project:
+                Text("Local project").font(.title2)
+                Text("Use a distinct name for related calls. This links local history without searching external sources.")
+                TextField("Project name",text:$name).textFieldStyle(.roundedBorder)
             case .sources:
                 Text("Add meeting evidence").font(.title2.weight(.medium))
                 Text("Paste a decision, mapping or requirement. Write one fact per line, with its date if relevant. Keep credentials and personal details out.")
@@ -102,7 +102,7 @@ struct EntrySheet: View {
                 }
             case .replay:
                 Text("Replay a transcript").font(.title2.weight(.medium))
-                Text("Paste Granola’s copied transcript or one speaker turn per line. Each click reveals one turn to the coach. Existing meeting context stays in use.")
+                Text("Paste Granola’s copied transcript or one speaker turn per line. Each click reveals one turn to the coach. Replay starts a separate session with your manual sources. It won’t be saved.")
                 editor
             }
             HStack {
@@ -111,6 +111,9 @@ struct EntrySheet: View {
                 switch kind {
                 case .listen:
                     Button("Start listening") { desk.begin() }.buttonStyle(.borderedProminent)
+                case .project:
+                    Button("Use project") { desk.setLocalProject(name); dismiss() }
+                        .disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).keyboardShortcut(.defaultAction)
                 case .sources:
                     Button("Add note") {
                         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)

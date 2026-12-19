@@ -1,14 +1,21 @@
 import Foundation
 public struct Meeting {
     public var coach = Coach()
+    public var recall = Recall()
     public var mode = Mode.demo
-    public private(set) var history: [String] = []
+    public private(set) var turns: [Turn] = []
+    public var names: [Int:String] = [:]
+    public var history: [String] { turns.map(\.text) }
+    public var cueTurn: Turn? { cue == nil ? nil : turns.dropLast(sourceTurn - cuePosition).last }
+    public mutating func assign(_ id: UUID, voice: Int?) {
+        if let i = turns.firstIndex(where: { $0.id == id }) { turns[i].voice = voice }
+    }
     public private(set) var cue: Cue?
     public private(set) var pending: [String] = []
     public private(set) var replayPosition = 0
     public var context: [String] {
         let offset = cue == nil ? 0 : sourceTurn - cuePosition
-        return Array(history.dropLast(offset + 1).suffix(2))
+        return turns.dropLast(offset + 1).suffix(2).map { $0.label(names) + ": " + $0.text }
     }
     public private(set) var saved: [String] = []
     public init() {}
@@ -29,7 +36,7 @@ public struct Meeting {
     public mutating func advance() {
         guard !pending.isEmpty else { return }
         replayPosition += 1
-        hear(pending.removeFirst())
+        hear(pending.removeFirst(),speaker:.replay)
     }
 
     public mutating func stopReplay() {
@@ -37,12 +44,12 @@ public struct Meeting {
         replayPosition = 0
     }
 
-    public mutating func hear(_ text: String, force: Bool = false) {
+    public mutating func hear(_ text: String, force: Bool = false, speaker: Speaker = .others, voice: Int? = nil) {
         let turn = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
         guard !turn.isEmpty else { return }
-        history.append(turn)
+        turns.append(Turn(turn,speaker:speaker,voice:voice))
         sourceTurn += 1
-        if history.count > 300 { history.removeFirst() }
+        if turns.count > 300 { turns.removeFirst() }
         let resolved = ["i did confirm", "we confirmed", "already confirmed", "that answers", "we resolved", "never mind", "issue is resolved"]
         if !force && resolved.contains(where: { turn.lowercased().contains($0) }) {
             cue = nil
@@ -50,17 +57,28 @@ public struct Meeting {
         }
         if !force && turn == discarded { return }
         discarded = nil
-        if let next = coach.suggest(turn, prior: Array(history.dropLast().suffix(2)), mode: mode, force: force) {
+        if let next = suggest(turn, speaker:speaker, prior:Array(history.dropLast().suffix(2)), force:force) {
             if !force && next.trigger == cue?.trigger { return }
             cue = next
             cuePosition = sourceTurn
         } else if sourceTurn - cuePosition >= 3 { cue = nil }
     }
 
+    private func suggest(_ turn: String, speaker: Speaker, prior: [String], force: Bool) -> Cue? {
+        if speaker != .replay, let memory = recall.suggest(turn) { return memory }
+        if !force && speaker == .you {
+            let phrase = turn.lowercased().replacingOccurrences(of:"’",with:"'")
+            guard ["i'll ", "we'll ", "i will ", "we will ", "i promise", "we can deliver", "i can deliver"].contains(where:phrase.contains) else { return nil }
+            return Cue(kind:"Commitment",question:"Before I commit to that, what dependencies should we check?",
+                       hits:[],trigger:turn)
+        }
+        return coach.suggest(turn,prior:prior,mode:mode,force:force)
+    }
+
     public mutating func reconsider() {
         guard let question = cue?.trigger ?? history.last else { return }
         if cue == nil { cuePosition = sourceTurn }
-        cue = coach.suggest(question, prior: context, mode: mode, force: true)
+        cue = suggest(question,speaker:cueTurn?.speaker ?? .typed,prior:context,force:true)
     }
 
     public mutating func dismiss() {

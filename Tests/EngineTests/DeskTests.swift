@@ -1,8 +1,102 @@
 import XCTest
+import CryptoKit
 import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testNamesAndSingleTurnCorrection() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let store = HistoryStore(directory:folder,key:SymmetricKey(size:.bits256))
+        let desk = Desk()
+        desk.openHistory(store)
+        desk.holdContext = true
+        desk.hear("First person",speaker:.others,voice:1)
+        let id = desk.current.id
+        desk.rename(id,voice:1,name:"Alex")
+        desk.hear("Second sentence",speaker:.others,voice:1)
+        XCTAssertEqual(desk.meeting.turns.last?.label(desk.meeting.names),"Alex")
+        desk.assign(id,turn:desk.current.turns[0].id,voice:2)
+        desk.reset()
+        desk.rename(id,voice:2,name:"Sam")
+        desk.hear("Different call",speaker:.others,voice:1)
+        XCTAssertEqual(desk.meeting.turns.last?.label(desk.meeting.names),"Speaker 1")
+        let earlier = try XCTUnwrap(try store.load().first { $0.id == id })
+        XCTAssertEqual(earlier.turns.map { $0.label(earlier.names) },["Sam","Alex"])
+        XCTAssertTrue(earlier.matches("alex"))
+        desk.reset()
+        desk.retaining = false
+        desk.hear("Private comment",speaker:.others,voice:1)
+        desk.rename(desk.current.id,voice:1,name:"Private speaker")
+        XCTAssertTrue(try store.load().allSatisfy { !$0.matches("private") })
+    }
+
+    @MainActor func testHistoryPrivacyAndRecall() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let store = HistoryStore(directory:folder,key:SymmetricKey(size:.bits256))
+        let desk = Desk()
+        desk.openHistory(store)
+        desk.setLocalProject("Atlas")
+        desk.hear("We agreed the invoice export ships Friday.",force:true,speaker:.others,voice:1)
+        let question = try XCTUnwrap(desk.meeting.cue?.question)
+        desk.bookmark(question)
+        let id = desk.current.id
+        desk.reset(sample:true)
+        desk.advance()
+        desk.reset()
+        desk.retaining = false
+        desk.hear("Do not save this")
+        desk.reset()
+        desk.startReplay("This must never be recorded")
+        desk.advance()
+        desk.reset()
+        let next = Desk()
+        next.openHistory(store)
+        XCTAssertEqual(next.records.count,1)
+        XCTAssertTrue(next.records[0].matches("invoice export"))
+        XCTAssertEqual(next.records[0].saved,[question])
+        XCTAssertTrue(next.records[0].questions.contains(question))
+        next.setLocalProject("Atlas")
+        next.hear("The invoice export ships Monday.")
+        XCTAssertEqual(next.meeting.cue?.kind,"Possible change")
+        next.move(id,to:"custom:other")
+        XCTAssertTrue(next.meeting.cue?.hits.isEmpty ?? true)
+        XCTAssertEqual(try store.load().first { $0.id == id }?.project,"custom:other")
+        next.move(id,to:"custom:atlas")
+        XCTAssertEqual(next.meeting.cue?.kind,"Possible change")
+        next.deleteMeeting(id)
+        XCTAssertTrue(next.meeting.cue?.hits.isEmpty ?? true)
+        next.deleteMeeting(next.current.id)
+        next.hear("Do not recreate the deleted meeting")
+        XCTAssertTrue(try store.load().isEmpty)
+    }
+
+    @MainActor func testInternalToExternalAutomaticLinkAndDeletion() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let store = HistoryStore(directory:folder,key:SymmetricKey(size:.bits256))
+        let desk = Desk()
+        desk.openHistory(store)
+        desk.setLocalProject("Atlas Studio")
+        desk.hear("We agreed the invoice export ships Friday.",speaker:.others,voice:1)
+        let old = desk.current.id
+        let next = Desk()
+        next.openHistory(store)
+        next.selectEvent(Appointment(title:"Atlas Studio client demo",start:Date(),end:Date().addingTimeInterval(500),notes:""))
+        XCTAssertEqual(next.current.project,"custom:atlas studio")
+        next.hear("The invoice export ships Monday.")
+        XCTAssertEqual(next.meeting.cue?.kind,"Possible change")
+        next.manualSources = [("Report","An unrelated sample")]
+        next.rebuild()
+        next.deleteMeeting(old)
+        try await Task.sleep(for:.milliseconds(100))
+        XCTAssertFalse(next.meeting.cue?.hits.contains { $0.text.contains("Friday") } ?? false)
+        next.reset()
+        next.selectEvent(Appointment(title:"Atlas Studio internal",start:Date(),end:Date().addingTimeInterval(500),notes:""))
+        XCTAssertEqual(next.current.project,"custom:atlas studio")
+    }
+
     @MainActor func testTransferDuringSheetSuspendsPreviousMeeting() {
         let desk = Desk(), now = Date()
         desk.client = "Zoom"
