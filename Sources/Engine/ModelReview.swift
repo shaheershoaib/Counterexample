@@ -36,8 +36,10 @@ public struct ModelReview {
         }
     }
 
+    public static let labels = "ABCDEFGHIJKL"
+
     public static func preview(claim: String, evidence: [String], cueKind: String? = nil, conversation: [String] = []) -> String {
-        let excerpts = zip("ABCDEFGHIJKL",evidence).map { label,item in "[\(label)] \(item.prefix(320))" }
+        let excerpts = zip(labels,evidence).map { label,item in "[\(label)] \(item.prefix(320))" }
         let turns = conversation.suffix(5).map { String($0.prefix(280)) }.joined(separator:"\n")
         let topic = claim.lowercased()
         let focus: String
@@ -155,7 +157,9 @@ public struct ModelReview {
         }
         // A citation's line number and the coverage count cannot substantiate a cost or duration.
         let citation = #/\[(?:[^\]\n]{1,96}:\d+|[A-Z]\d*)\]/#
-        let sourceNumbers = preview.replacing(citation,with:"").replacing(#/\d+ loaded sources\./#,with:"")
+        let content = preview.range(of:"\nClaim\n").map { String(preview[$0.upperBound...]) } ?? preview
+        let sourceNumbers = content.replacing(#/(?m)^\[R\d+\] [^\n]*/#,with:"")
+            .replacing(citation,with:"").replacing(#/\d+ loaded sources\./#,with:"")
         guard answer.matches(of:citation).allSatisfy({ preview.contains(String($0.0)) }),
               numbers(answer.replacing(citation,with:"")).isSubset(of:numbers(sourceNumbers)) else {
             throw Failure.unsupported

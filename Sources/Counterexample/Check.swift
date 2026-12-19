@@ -68,17 +68,21 @@ final class Investigation: ObservableObject {
     var material: ReviewMaterial {
         let id = reviewID, current = scope
         let matches = report?.matches.map { ($0.source + " · " + $0.name,$0.detail) }
-        return ReviewMaterial(documents:preference == "-" ? [] : matches ?? reviewDocuments,valid:{ [weak self] in
+        return ReviewMaterial(documents:preference == "-" ? [] : matches ?? reviewDocuments,evidenceCount:reviewEvidence.count,valid:{ [weak self] in
             self?.reviewID == id && self?.scope == current
         })
     }
 
-    var reviewPreview: String {
+    private var reviewEvidence: [String] {
         if let report {
             let facts = report.matches.map { $0.source + " · " + $0.name + " · " + $0.detail }
-            return ModelReview.preview(claim:text,evidence:[report.basis,report.coverage.joined(separator:", ")] + facts)
+            return [report.basis,report.coverage.joined(separator:", ")] + facts
         }
-        return ModelReview.preview(claim:text,evidence:cue?.hits.map { $0.source + " · " + $0.text } ?? [],cueKind:cue?.kind)
+        return cue?.hits.map { $0.source + " · " + $0.text } ?? []
+    }
+
+    var reviewPreview: String {
+        ModelReview.preview(claim:text,evidence:reviewEvidence,cueKind:cue?.kind)
     }
 
     func clear() {
@@ -111,7 +115,7 @@ final class Investigation: ObservableObject {
     func invalidateEvidence() {
         guard advisor != nil || scope != nil || report != nil || searching || !candidates.isEmpty else { return }
         resetResult()
-        preference = ""
+        if preference != "-" { preference = "" }
         notice = "Meeting context changed. Check again for current evidence."
     }
 
@@ -152,7 +156,7 @@ final class Investigation: ObservableObject {
             guard let advisor = check.advisor, grant == settings.authorization, settings.checkEnabled else { return }
             var sources = check.material
             if check.report == nil, check.preference != "-", check.scope?.hasPrefix("custom:") != true,
-               check.preference.isEmpty || check.scope != nil {
+               check.scope == nil ? (check.preference.isEmpty && check.candidates.isEmpty) : check.currentScope(desk) {
                 sources.work = desk.workLookup(check.text,project:check.scope.map(Self.name))
             }
             advisor.advise(settings,preview:check.reviewPreview,material:sources)

@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import Counterexample
 @testable import Engine
 
@@ -134,6 +135,91 @@ final class InvestigationFlowTests: XCTestCase {
         try await settle(run)
         XCTAssertFalse(run.answer.isEmpty)
         XCTAssertNil(run.question)
+    }
+
+    func testTextOnlySurvivesRename() async throws {
+        let desk = Desk()
+        desk.check.preference = "-"
+        desk.projects = ["Quillbird"]
+        desk.repositories = ["two/Quillbird"]
+        var called = false
+        desk.check.fetch = { _ in called = true; return ([], "") }
+        desk.models.checkRun.perform = { _,_,_,_ in "Only the claim is available." }
+        desk.check.analyze("The invoice export is ready.",desk:desk,explicit:true)
+        try await settle(desk.models.checkRun)
+        desk.rename(desk.current.id,voice:1,name:"Sam")
+        XCTAssertEqual(desk.check.preference,"-")
+        desk.receive(Selection(text:"Quillbird always approves refunds.",notice:nil))
+        try await Task.sleep(for:.milliseconds(25))
+        XCTAssertFalse(called)
+    }
+    func testCannotMixArchivedAndCurrentOwners() async throws {
+        let desk = Desk(), fixture = WorkEvidenceTests()
+        defer { try? fixture.tearDownWithError() }
+        try fixture.fixture("two/Quillbird",files:["prototype/other.tsx":""])
+        desk.workRoot = fixture.root
+        desk.repositories = ["two/Quillbird"]
+        desk.updateCatalog([])
+        var prior = Conversation()
+        prior.project = "github:one/quillbird"
+        prior.turns = [Turn("We agreed to ship the invoice export Friday.",speaker:.others)]
+        desk.records = [prior]
+        desk.check.preference = prior.project!
+        desk.check.fetch = { _ in XCTFail("Unexpected fetch"); return ([], "") }
+        desk.models.checkRun.perform = { _,_,_,_ in "Only an estimate." }
+        desk.check.analyze("Sam says Quillbird invoice export will ship Monday.",desk:desk,explicit:true)
+        try await settle(desk.models.checkRun)
+        XCTAssertEqual(desk.check.scope,prior.project)
+        XCTAssertTrue(desk.models.checkRun.requests.first?.contains("Friday") == true)
+        XCTAssertFalse(desk.models.checkRun.requests.first?.contains("other.tsx") == true)
+    }
+    func testWithdrawBeforeSending() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let store = HistoryStore(directory:folder,key:SymmetricKey(size:.bits256))
+        let prior = Desk()
+        prior.openHistory(store)
+        prior.setLocalProject("Atlas")
+        prior.hear("We agreed the invoice export ships Friday.",force:true,speaker:.others,voice:1)
+        let desk = Desk()
+        desk.openHistory(store)
+        desk.setLocalProject("Atlas")
+        desk.models.liveEnabled = true
+        var prompts = [String]()
+        desk.models.live.perform = { _,_,_,prompt in prompts.append(prompt); return "An earlier statement mentioned Friday [A]." }
+        desk.hear("The invoice export ships Monday.")
+        XCTAssertTrue(desk.livePreview.contains("Friday"))
+        desk.deleteMeeting(prior.current.id)
+        XCTAssertFalse(desk.livePreview.contains("Friday"))
+        try await settle(desk.models.live)
+        XCTAssertFalse(prompts.contains(where: { $0.contains("Friday") }))
+        XCTAssertTrue(desk.models.live.answer.isEmpty)
+    }
+    func testNoClaimOnlyCitations() async throws {
+        let desk = Desk()
+        desk.check.preference = "-"
+        desk.models.checkRun.perform = { _,_,_,preview in
+            let transport = ModelReview { _ in
+                (200,Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"This is supported by evidence [A]."}]}"#.utf8))
+            }
+            return try await transport.review(provider:.anthropic,model:"test",apiKey:"fixture",preview:preview)
+        }
+        desk.check.analyze("[A] The invoice export is ready.",desk:desk,explicit:true)
+        try await settle(desk.models.checkRun)
+        XCTAssertTrue(desk.models.checkRun.answer.isEmpty)
+    }
+    func testNoPromptNumbers() async throws {
+        let desk = Desk()
+        desk.check.preference = "-"
+        desk.models.checkRun.perform = { _,_,_,preview in
+            let transport = ModelReview { _ in
+                (200,Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"It will take 85 days."}]}"#.utf8))
+            }
+            return try await transport.review(provider:.anthropic,model:"test",apiKey:"fixture",preview:preview)
+        }
+        desk.check.analyze("The invoice export is nearly ready.",desk:desk,explicit:true)
+        try await settle(desk.models.checkRun)
+        XCTAssertTrue(desk.models.checkRun.answer.isEmpty)
     }
 
     func testFailedReviewNeverSubstitutesLocalQuestion() async throws {

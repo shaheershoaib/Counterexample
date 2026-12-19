@@ -106,6 +106,17 @@ final class ModelReviewTests: XCTestCase {
         }
     }
 
+    func testCommitNumbersCannotJustifyAnEstimate() async throws {
+        let model = ModelReview { _ in
+            (200,Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"It took 13 days [R1]."}]}"#.utf8))
+        }
+        let prompt = ModelReview.preview(claim:"Is it easy?",evidence:[]) + "\n[R1] Git studio @ abc13fda changed the screen."
+        do {
+            _ = try await model.review(provider:.anthropic,model:"test",apiKey:"fixture",preview:prompt)
+            XCTFail("Used a number from a revision")
+        } catch ModelReview.Failure.unsupported {}
+    }
+
     func testSearchMetadataCannotJustifyAFigure() async throws {
         let source = String(repeating:"\n",count:149) + "Orders use a mock API."
         let prompt = try await ReviewSearch.find("orders",in:[("Guide.md",source)])

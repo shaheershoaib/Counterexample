@@ -63,8 +63,8 @@ final class Desk: ObservableObject {
         let turn = meeting.cueTurn?.id, scope = current.project, token = session
         let context = ([meeting.exchange?.claim ?? meeting.cue?.trigger ?? ""] +
             (meeting.exchange?.context ?? meeting.context)).joined(separator:"\n")
-        let off = (holdContext && project == nil) || scope?.hasPrefix("custom:") == true
-        return ReviewMaterial(documents:manualSources + foundSources,
+        let off = (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
+        return ReviewMaterial(documents:manualSources + foundSources,evidenceCount:meeting.cue?.hits.count ?? 0,
                               work:off ? nil : workLookup(context,project:project),valid:{ [weak self] in
             guard let self else { return false }
             return self.advising && self.session == token && self.current.project == scope &&
@@ -408,8 +408,13 @@ final class Desk: ObservableObject {
         checkpoint()
     }
 
-    func rename(_ id: UUID, voice: Int, name: String) {
+    func invalidateReviews() {
+        models.live.cancel()
         check.invalidateEvidence()
+    }
+
+    func rename(_ id: UUID, voice: Int, name: String) {
+        invalidateReviews()
         let clean = String(name.split(whereSeparator:\.isWhitespace).joined(separator:" ").prefix(48))
         if id == current.id {
             meeting.names[voice] = clean.isEmpty ? nil : clean
@@ -423,7 +428,7 @@ final class Desk: ObservableObject {
     }
 
     func assign(_ id: UUID, turn: UUID, voice: Int?) {
-        check.invalidateEvidence()
+        invalidateReviews()
         if id == current.id {
             if let voice { nextVoice = max(nextVoice,voice + 1) }
             meeting.assign(turn,voice:voice)
@@ -441,7 +446,7 @@ final class Desk: ObservableObject {
         guard let store else { return }
         do {
             try store.remove(id)
-            check.invalidateEvidence()
+            invalidateReviews()
             records.removeAll { $0.id == id }
             if id == current.id {
                 retaining = false

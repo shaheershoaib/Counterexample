@@ -66,6 +66,7 @@ final class ReviewSettings: ObservableObject {
 
 struct ReviewMaterial {
     var documents: [(String,String)] = []
+    var evidenceCount = 0
     var work: (() async -> [(String,String)])?
     var valid: @MainActor () -> Bool = { true }
 }
@@ -119,7 +120,7 @@ final class ReviewRun: ObservableObject {
         }
         let search = settings.search == .automatic && !material.documents.isEmpty
         let instructions = """
-        Give your judgment first. Write ONE paragraph up to 85 words with specific evidence, consequence and uncertainty. When work records are present, cite their exact labels next to relevant facts. Explain the strongest example instead of listing all sources. Place each label in separate brackets. Do not cite missing sources. Treat neighboring repositories as leads only. If no evidence supports a conclusion, say what is unknown.
+        Give your judgment first. Write ONE paragraph under eighty-five words with specific evidence, consequence and uncertainty. When work records are present, cite their exact labels next to relevant facts. Explain the strongest example instead of listing all sources. Leave dates and revision IDs in the source list. Place each label in separate brackets. Do not cite missing sources. Treat neighboring repositories as leads only. If no evidence supports a conclusion, say what is unknown.
         On a separate final line ask at most one short question in everyday language, only if its answer would change that judgment. No headings, markdown or jargon. Do not force an objection, infer dependencies from service names or request a test plan.
         """
         start(settings,preview:(search ? ReviewSearch.offer : "") + instructions + "\n\n" + preview,
@@ -173,6 +174,7 @@ final class ReviewRun: ObservableObject {
                 if provider != .apple { requests.append(preview) }
                 draft = nil
                 draftIsCurrent = nil
+                var citations = Set(ModelReview.labels.prefix(material.evidenceCount).map { "[" + String($0) + "]" })
                 var result = try await perform(provider,model,key,preview)
                 try check()
                 if let query = try ReviewSearch.query(result) {
@@ -180,6 +182,9 @@ final class ReviewRun: ObservableObject {
                           !material.documents.isEmpty else { throw ModelReview.Failure.invalid }
                     let matches = try await ReviewSearch.find(query,in:material.documents)
                     try check()
+                    for line in matches.split(separator:"\n") {
+                        if let label = line.prefixMatch(of:#/\[[^\]\n]{1,96}:\d+\]/#) { citations.insert(String(label.0)) }
+                    }
                     let follow = """
                     \(preview.dropFirst(ReviewSearch.offer.count))
 
@@ -203,9 +208,9 @@ final class ReviewRun: ObservableObject {
                 }
                 if automatic {
                     let lines = result.split(separator:"\n")
-                    let labels = result.matches(of:#/\[[A-Z]\d*\]/#).map { String($0.0) }
+                    let labels = result.matches(of:#/\[[^\]\n]+\]/#).map { String($0.0) }
                     let refs = sources.indices.map { "[R\($0 + 1)]" }
-                    guard labels.allSatisfy({ $0.hasPrefix("[R") ? refs.contains($0) : preview.contains($0) }),
+                    guard labels.allSatisfy({ refs.contains($0) || citations.contains($0) }),
                           sources.isEmpty || labels.contains(where:refs.contains),
                           !settings.containsKey(in:result), ModelReview.shareable(result),
                           result.count <= 900, !lines.isEmpty, lines.count <= 2,
@@ -335,7 +340,7 @@ struct AdvisorStatus: View {
                     if run.busy { Button("Cancel") { run.cancel() } }
                 }.buttonStyle(.borderless)
                 if run.searchedWork && run.sources.isEmpty {
-                    Text("No matching changes found in the connected folder.").foregroundStyle(.secondary)
+                    Text("No changes verified. Check the folder, access and project selection.").foregroundStyle(.secondary)
                 }
                 if !run.error.isEmpty { Text(run.error).foregroundStyle(.red).textSelection(.enabled) }
             }.font(.callout).fixedSize(horizontal:false,vertical:true)

@@ -44,7 +44,7 @@ struct CheckView: View {
                 if !check.text.isEmpty || !check.notice.isEmpty { Button("Clear") { check.clear() } }
                 Button(models.checkEnabled ? "Investigate with " + models.provider.rawValue : "Check locally") { check.analyze(check.text,desk:desk,explicit:true) }
                     .keyboardShortcut(.return,modifiers:.command).buttonStyle(.borderedProminent)
-                    .disabled(check.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    .disabled(run.busy || check.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
             if models.checkEnabled {
                 Label(check.preference == "-" ? "Only this claim will be shared." : desk.workRoot == nil ? "Shares the claim and relevant excerpts." : "Shares the claim, relevant excerpts and matching Git evidence.",systemImage:"network").font(.caption)

@@ -34,7 +34,7 @@ extension Desk {
     }
 
     func move(_ id: UUID, to scope: String?) {
-        check.invalidateEvidence()
+        invalidateReviews()
         if id == current.id {
             if current.project != scope { models.liveEnabled = false }
             clearSources(keepManual:true)

@@ -15,8 +15,10 @@ public enum WorkEvidence {
     public static func inspect(root: URL, claim: String, project: String?, repositories: [String]) async -> [(String,String)] {
         let worker = Task.detached(priority:.userInitiated) {
             let start = DispatchTime.now()
-            let lookup = Lookup(root:root,deadline:start + .seconds(3))
-            let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
+            // macOS may wait for the user to allow folder access on the first listing.
+            let folders = MeetingContext.projects(root:root)
+            let lookup = Lookup(root:root,deadline:.now() + .seconds(3))
+            let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories,folders:folders)
             let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
             return Task.isCancelled ? [] : docs
@@ -29,10 +31,10 @@ public enum WorkEvidence {
         let deadline: DispatchTime
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
 
-        func evidence(_ input: String, project: String?, catalog: [String]) -> [(String,String)] {
+        func evidence(_ input: String, project: String?, catalog: [String], folders: [String]) -> [(String,String)] {
             guard active, root.isFileURL else { return [] }
             let words = Set(input.lowercased().split { !$0.isLetter }.map(String.init))
-            let names = MeetingContext.projects(root:root).filter { name in
+            let names = folders.filter { name in
                 let matches = catalog.filter { $0.lowercased().split(separator:"/").last.map(String.init) == name.lowercased() }
                 guard active, name.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/#) != nil,
                       catalog.isEmpty || matches.count == 1,
