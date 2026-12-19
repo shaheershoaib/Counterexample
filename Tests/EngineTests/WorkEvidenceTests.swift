@@ -109,6 +109,20 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertTrue(external.isEmpty)
     }
 
+    func testNamedProjectRestrictsWorkWithMissingOrPartialCatalog() async throws {
+        try fixture("Design/orchid-studio",files:["prototype/forms.tsx":""],author:"Rae Black")
+        try fixture("Cloud/birch-web",files:["unrelated.tsx":""],author:"Sam Green")
+        for catalog in [[],["Cloud/birch-web"]] {
+            for title in ["Orchid", "Orchid and Birch"] {
+                let result = await WorkEvidence.inspect(root:root,claim:"Sam made UI updates for " + title,project:nil,repositories:catalog)
+                XCTAssertTrue(result.isEmpty)
+            }
+        }
+        let result = await WorkEvidence.inspect(root:root,claim:"Sam made UI updates for Birch",project:nil,repositories:[])
+        XCTAssertEqual(result.count,1)
+        XCTAssertTrue(result.first?.0.contains("birch-web") == true)
+    }
+
     func testLocalWorkWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_CONNECTIONS"] == "1", let path = env["CHECK_WORK_ROOT"], let claim = env["CHECK_WORK_CLAIM"],

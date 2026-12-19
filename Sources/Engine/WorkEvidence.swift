@@ -34,7 +34,11 @@ public enum WorkEvidence {
         func evidence(_ input: String, project: String?, catalog: [String], folders: [String]) -> [(String,String)] {
             guard active, root.isFileURL else { return [] }
             let words = Set(input.lowercased().split { !$0.isLetter }.map(String.init))
+            // The remote catalog can be missing or partial. A named local family still limits author matches.
+            let families = MeetingContext.identifiers(in:input,projects:folders)
+            guard project != nil || families.count <= 1 else { return [] }
             let names = folders.filter { name in
+                if project == nil, let family = families.first, MeetingContext.key(for:name) != family { return false }
                 let matches = catalog.filter { $0.lowercased().split(separator:"/").last.map(String.init) == name.lowercased() }
                 guard active, name.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/#) != nil,
                       catalog.isEmpty || matches.count == 1,
