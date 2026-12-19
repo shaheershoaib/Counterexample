@@ -43,6 +43,9 @@ final class Investigation: ObservableObject {
     @Published var shortcutAvailable = true
     @Published var preference = ""
     @Published private(set) var scope: String?
+    @Published private(set) var report: DeploymentDiscovery.Report?
+    @Published private(set) var candidates: [String] = []
+    var inventory: (Set<HostPlatform>) async -> DeploymentInventory = { await DeploymentInventory.read($0) }
     @Published private(set) var cue: Cue?
     @Published private(set) var insight: Insight?
     @Published private(set) var thinking = false
@@ -53,7 +56,7 @@ final class Investigation: ObservableObject {
     var useModel = true
     var fetch: (ProjectLookup) async -> ([(String,String)],String) = { await $0.documents() }
 
-    var question: String { insight?.question ?? cue?.question ?? "" }
+    var question: String { report?.question ?? insight?.question ?? cue?.question ?? "" }
     var assumption: String { insight?.assumption ?? cue?.assumption ?? "" }
 
     func clear() {
@@ -67,6 +70,8 @@ final class Investigation: ObservableObject {
         generation?.cancel()
         task = nil
         generation = nil
+        report = nil
+        candidates = []
         cue = nil
         insight = nil
         scope = nil
@@ -77,7 +82,7 @@ final class Investigation: ObservableObject {
     }
 
     func invalidateEvidence() {
-        guard scope != nil else { return }
+        guard scope != nil || report != nil || searching || !candidates.isEmpty else { return }
         resetResult()
         preference = ""
         notice = "Meeting context changed. Check again for current evidence."
@@ -116,6 +121,21 @@ final class Investigation: ObservableObject {
         guard let value = selection.text else { notice = selection.notice ?? ""; return }
         text = value
         scope = preference.isEmpty ? automatic(value,desk:desk) : desk.availableScopes.contains(preference) ? preference : nil
+        if preference.isEmpty || (scope != nil && scope?.hasPrefix("custom:") == false && currentScope(desk)) {
+            let manual = preference.isEmpty ? nil : scope.map(Self.name)
+            if let discovery = DeploymentDiscovery(value,projects:desk.projects,manual:manual) {
+                searching = true
+                status = "Checking " + discovery.providers.map(\.rawValue).sorted().joined(separator:" and ") + "…"
+                task = Task { [weak self,inventory] in
+                    let results = await inventory(discovery.providers)
+                    guard let self, !Task.isCancelled else { return }
+                    self.report = discovery.report(results)
+                    self.searching = false
+                    self.status = ""
+                }
+                return
+            }
+        }
         let date = Date()
         var coach = Coach()
         let past = desk.records.filter { scope != nil && $0.project == scope && $0.id != desk.current.id && $0.updated < date }
@@ -123,7 +143,17 @@ final class Investigation: ObservableObject {
         for record in past.prefix(10) { coach.addTranscript(record) }
         show(memory ?? coach.suggest(value,force:true))
         guard let scope else {
-            status = preference == "-" ? "Text only" : "No unique project match. Choose one to include its evidence."
+            if preference.isEmpty {
+                let keys = MeetingContext.identifiers(in:value,projects:desk.projects)
+                candidates = desk.availableScopes.filter { item in
+                    let project = Self.name(item)
+                    guard let key = MeetingContext.key(for:project), keys.contains(key) else { return false }
+                    return MeetingContext.scope(project,projects:desk.projects,repositories:desk.repositories) == item
+                }
+            }
+            status = preference == "-" ? "Text only" : candidates.isEmpty
+                ? "No unique project match. Choose one to include its evidence."
+                : "Several projects fit. Select one to check its private context."
             return
         }
         let name = Self.name(scope)
@@ -147,6 +177,11 @@ final class Investigation: ObservableObject {
             for (title,content) in docs.prefix(28) { coach.add(String(content.prefix(12000)),source:title) }
             self.show(coach.suggest(value,force:true))
         }
+    }
+
+    private func currentScope(_ desk: Desk) -> Bool {
+        guard let scope else { return false }
+        return MeetingContext.scope(Self.name(scope),projects:desk.projects,repositories:desk.repositories) == scope
     }
 
     private func show(_ result: Cue?) {

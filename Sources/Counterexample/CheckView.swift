@@ -24,7 +24,7 @@ struct CheckView: View {
                     Text("Paste a statement, requirement or promise…").foregroundStyle(.secondary)
                         .padding(.horizontal,12).padding(.vertical,8).allowsHitTesting(false)
                 }
-            }.frame(height:check.cue == nil ? 106 : 72)
+            }.frame(height:check.cue == nil && check.report == nil && !check.searching ? 106 : 72)
                 .background(Color(nsColor:.textBackgroundColor),in:RoundedRectangle(cornerRadius:8))
                 .overlay(RoundedRectangle(cornerRadius:8).stroke(.quaternary))
             HStack {
@@ -47,35 +47,32 @@ struct CheckView: View {
             if !check.notice.isEmpty {
                 Text(check.notice).font(.callout).fixedSize(horizontal:false,vertical:true)
             }
-            if check.cue != nil {
+            if check.cue != nil || check.report != nil || check.searching {
                 Divider()
                 ScrollView {
                     VStack(alignment:.leading,spacing:14) {
                         if check.searching || check.thinking {
                             HStack {
                                 ProgressView().controlSize(.small)
-                                Text(check.searching ? "Looking for project evidence…" : "Thinking on this Mac…")
+                                Text(check.cue == nil ? check.status : check.searching ? "Looking for project evidence…" : "Thinking on this Mac…")
                             }.font(.callout).foregroundStyle(.secondary)
                         }
-                        HStack {
-                            Text("Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                            Spacer()
-                            Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
-                                .buttonStyle(.borderless).accessibilityLabel("Copy question")
+                        if !check.question.isEmpty {
+                            HStack {
+                                Text("Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                                Spacer()
+                                Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
+                                    .buttonStyle(.borderless).accessibilityLabel("Copy question")
+                            }
+                            Text(check.question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
                         }
-                        Text(check.question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
-                        line("Assumption to test",check.assumption)
-                        if let insight = check.insight { line("Possible exception",insight.exception) }
-                        let hits = check.cue?.hits ?? []
-                        if !hits.isEmpty {
-                            Text("Related evidence").font(.headline)
-                            ForEach(hits) { hit in EvidenceLine(hit:hit) }
-                        } else if !check.searching {
-                            Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
+                        if let report = check.report {
+                            deployment(report)
+                        } else if check.cue != nil {
+                            ordinary
                         }
-                        if !check.status.isEmpty { Text(check.status).font(.caption).foregroundStyle(.secondary) }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(.bottom,8)
-                }.frame(height:275)
+                }.frame(height:check.report != nil || check.cue == nil ? 340 : 275)
             } else {
                 Divider()
                 Text("From another app").font(.headline)
@@ -87,9 +84,65 @@ struct CheckView: View {
                     check.analyze("Every refund is approved automatically.",desk:desk)
                 }.buttonStyle(.borderless)
             }
-            Label(check.preference == "-" ? "Text only stays on until you choose a project or restart the app." : "Check stays out of Memory. Connected searches use the project name only.",systemImage:"lock")
+            Label(check.preference == "-" ? "Text only stays on until you choose a project or restart the app." : "Check stays out of Memory. Searches use known project names or read deployment metadata.",systemImage:"lock")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(20)
+    }
+
+    @ViewBuilder private var ordinary: some View {
+        if !check.candidates.isEmpty {
+            ForEach(check.candidates,id:\.self) { scope in
+                Button { setProject(scope) } label: {
+                    Label(scope,systemImage:"folder")
+                }.buttonStyle(.borderless)
+            }
+        }
+        line("Assumption to test",check.assumption)
+        if let insight = check.insight { line("Possible exception",insight.exception) }
+        let hits = check.cue?.hits ?? []
+        if !hits.isEmpty {
+            Text("Related evidence").font(.headline)
+            ForEach(hits) { hit in EvidenceLine(hit:hit) }
+        } else if !check.searching {
+            Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
+        }
+        if !check.status.isEmpty { Text(check.status).font(.caption).foregroundStyle(.secondary) }
+    }
+
+    @ViewBuilder private func deployment(_ report: DeploymentDiscovery.Report) -> some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text(report.coverage.joined(separator:"   •   ")).font(.callout.weight(.medium))
+            Text(report.basis).foregroundStyle(.secondary)
+        }
+        if !report.matches.isEmpty {
+            Text("Candidate projects (\(report.projectCount))").font(.headline)
+            facts(report.matches)
+        }
+        if !report.notes.isEmpty {
+            Divider()
+            Text("What to verify").font(.headline)
+            ForEach(report.notes,id:\.self) { note in Text(note).textSelection(.enabled) }
+        }
+        if !report.other.isEmpty {
+            DisclosureGroup("Other deployment entries (\(report.other.count))") {
+                facts(report.other)
+            }
+        }
+    }
+
+    private func facts(_ facts: [DeploymentDiscovery.Fact]) -> some View {
+        ForEach(facts.indices,id:\.self) { index in
+            let fact = facts[index]
+            VStack(alignment:.leading,spacing:4) {
+                if let url = fact.link {
+                    Link(destination:url) { Label(fact.name,systemImage:"arrow.up.right.square") }
+                } else {
+                    Text(fact.name).fontWeight(.medium)
+                }
+                Text(fact.source).font(.caption).foregroundStyle(.secondary)
+                Text(fact.detail).textSelection(.enabled)
+            }.fixedSize(horizontal:false,vertical:true)
+        }
     }
 
     private var instructions: some View {
@@ -111,6 +164,7 @@ struct CheckView: View {
 
     private var projectTitle: String {
         if check.preference == "-" { return "Text only" }
+        if let report = check.report, check.preference.isEmpty { return report.projectCount == 1 ? report.matches.first?.name ?? "Detect project" : "\(report.projectCount) candidates" }
         if let scope = check.scope { return Investigation.name(scope) }
         return check.preference.isEmpty ? "Detect project" : Investigation.name(check.preference)
     }

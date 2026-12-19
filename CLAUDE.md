@@ -6,3 +6,5 @@ Run swift test and ./build.sh. The local release is dist/Counterexample.app. Ver
 Audio regressions use the three synthetic English voice fixtures documented in README.md. Run ./build.sh first to populate the verified speaker model in .build, then run SYNTHETIC_VOICES with swift test. Never commit model weights, transcripts, history keys or .meeting files. Use injected test keys under temporary directories. Keep the model notices in the release bundle.
 
 Keep Check isolated from Live and Memory. Verify the shortcut fallback, a Services selection, Text only, project boundaries and late results. Check review-to-transcript links, older records and withdrawal of linked evidence on deletion. Use CHECK_LOCAL_MODEL=1 for the optional on-device test. Never enable Accessibility or audio access automatically.
+
+Deployment discovery uses the signed-in Railway and Vercel CLIs in Check only. Keep fixed read-only arguments, bound the provider calls, and leave raw selections local. Provider project families are hints, never authority to join meeting history. Use CHECK_CONNECTIONS=1 swift test --filter Deployment for a local counts-only smoke test with both CLIs signed in.

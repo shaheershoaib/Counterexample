@@ -10,7 +10,15 @@ Use **Live** during a call, **Check** for a claim you find anywhere, and **Memor
 
 Highlight text in an app and press **Control + Option + Command + C** while Counterexample is running. The shortcut needs Accessibility permission for Counterexample. Open the settings from Check. You can also use **Services → Check with Counterexample** in apps that offer it, or paste into Check and press **Command + Return**. The app only requests a selection on demand. It skips protected fields, never monitors the clipboard and cannot read images. Choose up to 16 KB of text.
 
-Check offers a question and an assumption to test. Apple Intelligence can add a possible exception on supported Macs, using the first 3,600 characters and short references. A unique project match can bring in earlier meetings and connected sources. Only a known project keyword goes into a connected search. Archived projects missing from the current catalog and repositories with duplicate names require explicit selection. Select a project to disambiguate, or choose **Text only** to disable lookups for subsequent checks until you change it or quit. A manually selected project applies to the current check. **Clear** removes the selection and results. Check does not save to Memory or add to Live.
+Check offers a question and an assumption to test. Apple Intelligence can add a possible exception on supported Macs, using the first 3,600 characters and short references. A unique project match can bring in earlier meetings and connected sources. Meeting and project searches use a known project keyword. Outside deployment checks, multiple plausible projects appear as choices so their private histories stay separate. Archived projects missing from the current catalog and repositories with duplicate names require explicit selection. Select a project to disambiguate, or choose **Text only** to disable lookups for subsequent checks until you change it or quit. A manually selected project applies to the current check. **Clear** removes the selection and results. Check does not save to Memory or add to Live.
+
+### Investigate a deployment
+
+Try "Move the frontends and backends from Vercel and Railway to Cloudflare." Check uses the signed-in Railway and Vercel CLIs for read-only inventory. It lists projects and inspects accessible Railway environments, deployment status, service names and attached volume indicators. For Vercel it checks visible teams and projects for a listed production URL. A provider name narrows the search to that provider. Hosting and deployment terms without a provider can search both. **Text only** skips all inventory reads.
+
+Project and service names narrow the results. With no clear name, Check prioritizes project families seen on both providers. You can expand the remaining entries. Inspect the team, environment and linked dashboard before relying on a match. A shared prefix does not establish a relationship. Check cannot establish a person's intent, which domains receive traffic, whether a database is used, or whether the destination supports a workload. It never moves resources or sends your selection to a hosting provider.
+
+Each run reads at most 100 Railway projects and six environments, plus three Vercel teams and six pages. Calls time out after five seconds within a fourteen-second budget. Partial or unavailable means some scopes were skipped or could not be read. Verify the account in the CLI, then run Check again. Click **Clear** to cancel. No credentials, logs, environment variable values or source code are requested from hosting providers.
 
 ### On your next call
 
@@ -71,7 +79,7 @@ say -v Samantha -o "$folder/three.aiff" 'Please check if the billing address is 
 SYNTHETIC_VOICES="$folder" swift test --filter ListeningTests
 ```
 
-Optional local checks use `CHECK_LOCAL_MODEL=1`, `CHECK_CONNECTIONS=1` and an authorized project keyword in `CHECK_PROJECT`. Never enable those in CI. Connection checks only report counts and availability.
+Optional local checks use `CHECK_LOCAL_MODEL=1`, `CHECK_CONNECTIONS=1` and an authorized project keyword in `CHECK_PROJECT`. Use `CHECK_CONNECTIONS=1 swift test --filter Deployment` to test live inventory with both CLIs signed in. Never enable those in CI. Connection checks only report counts and availability.
 
 | Pilot check | Status | Evidence or follow-up |
 | --- | --- | --- |

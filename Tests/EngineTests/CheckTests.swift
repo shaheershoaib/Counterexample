@@ -47,6 +47,60 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(desk.check.preference,"")
     }
 
+    @MainActor func testDeploymentInvestigationUsesActualInventoryAndHonorsOptOut() async throws {
+        let desk = Desk()
+        let check = desk.check
+        var calls = 0
+        check.inventory = { platforms in
+            calls += 1
+            return await DeploymentInventory.read(platforms,run:DeploymentInventoryTests.fixture)
+        }
+        let claim = "Morgan wants to move all frontends and backends from Vercel and Railway to Cloudflare."
+        desk.receive(Selection(text:claim,notice:nil))
+        XCTAssertTrue(check.searching)
+        XCTAssertNil(check.cue)
+        for _ in 0..<100 where check.searching { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertEqual(check.report?.projectCount,2)
+        XCTAssertTrue(check.question.contains("Postgres"))
+        XCTAssertTrue(check.report?.matches.first?.detail.contains("api") == true)
+        XCTAssertTrue(desk.records.isEmpty)
+        desk.localRoot = FileManager.default.temporaryDirectory
+        desk.chooseFolder()
+        XCTAssertNil(check.report)
+        check.preference = "-"
+        desk.receive(Selection(text:claim,notice:nil))
+        XCTAssertFalse(check.searching)
+        XCTAssertNil(check.report)
+        XCTAssertEqual(calls,1)
+        check.preference = ""
+        check.inventory = { platforms in
+            try? await Task.sleep(for:.milliseconds(50))
+            return await DeploymentInventory.read(platforms,run:DeploymentInventoryTests.fixture)
+        }
+        check.analyze(claim,desk:desk)
+        await Task.yield()
+        check.clear()
+        try await Task.sleep(for:.milliseconds(85))
+        XCTAssertNil(check.report)
+        XCTAssertFalse(check.searching)
+    }
+
+    @MainActor func testSignedInDeploymentClaimWhenRequested() async throws {
+        guard ProcessInfo.processInfo.environment["CHECK_CONNECTIONS"] == "1" else { return }
+        let desk = Desk()
+        desk.repositories = ConnectedSources.catalog()
+        desk.updateCatalog([])
+        let check = desk.check
+        check.analyze("Morgan wants to move all frontends and backends from Vercel and Railway to Cloudflare.",desk:desk)
+        for _ in 0..<160 where check.searching { try await Task.sleep(for:.milliseconds(100)) }
+        let report = try XCTUnwrap(check.report)
+        print("Deployment claim",report.projectCount,"projects",report.matches.count,"facts",report.other.count,"other",report.notes.count,"notes")
+        XCTAssertGreaterThan(report.projectCount,1)
+        XCTAssertTrue(report.matches.contains { $0.source.hasPrefix("Railway") })
+        XCTAssertTrue(report.matches.contains { $0.source.hasPrefix("Vercel") })
+        XCTAssertTrue(check.question.contains("Cloudflare"))
+    }
+
     @MainActor func testLateProviderAndAmbiguity() async throws {
         let desk = Desk()
         desk.projects = ["Quillbird","Seaside"]
@@ -61,6 +115,7 @@ final class CheckTests: XCTestCase {
         }
         check.analyze("Quillbird and Seaside always approve invoices.",desk:desk)
         XCTAssertFalse(check.searching)
+        XCTAssertEqual(check.candidates,["github:one/quillbird","github:one/seaside"])
         check.analyze("Quillbird always approves the invoice export.",desk:desk)
         for _ in 0..<50 where keys.isEmpty { try await Task.sleep(for:.milliseconds(2)) }
         XCTAssertEqual(keys,["quillbird"])
