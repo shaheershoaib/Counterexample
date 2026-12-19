@@ -14,7 +14,7 @@ private struct LocalAssessment {
     var question: String
 }
 
-/// One user-approved prompt, without agent tools, history, attachments or automatic retries.
+/// A single bounded request without history, tools or retries.
 public struct ModelReview {
     public enum Provider: String, CaseIterable {
         case apple = "Apple Intelligence", openAI = "OpenAI", anthropic = "Claude"
@@ -36,13 +36,13 @@ public struct ModelReview {
         }
     }
 
-    public static func preview(claim: String, evidence: [String]) -> String {
+    public static func preview(claim: String, evidence: [String], cueKind: String? = nil) -> String {
         let excerpts = zip("ABCDEFGHIJKL",evidence).map { label,item in "[\(label)] \(item.prefix(320))" }
         let topic = claim.lowercased()
         let focus: String
-        if topic.contains("prototype") || topic.contains("mock data") {
+        if cueKind == "Prototype estimate" || topic.contains("prototype") || topic.contains("mock data") {
             focus = "Assess what was demonstrated in the prototype. Ask which real API, permission checks and existing data paths were exercised. Avoid estimating duration or cost."
-        } else if topic.range(of:#"(?i)cloudflare|vercel|railway|hosting|migration"#,options:.regularExpression) != nil {
+        } else if cueKind == "Hosting migration" || topic.range(of:#"(?i)cloudflare|vercel|railway|hosting|migration"#,options:.regularExpression) != nil {
             focus = "Assess each workload separately. Distinguish web runtime, data persistence, background work and rollback. Flag unknown target compatibility. Project names are leads, not proof of a dependency."
         } else { focus = "Test the assumption most likely to change the decision." }
         return """
@@ -137,6 +137,7 @@ public struct ModelReview {
         let text = parts.filter { $0["type"] as? String == (open ? "output_text" : "text") }
             .compactMap { $0["text"] as? String }.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty, !text.contains(key) else { throw Failure.invalid }
+        _ = try ReviewSearch.query(text)
         return try Self.checked(text,against:preview)
     }
 

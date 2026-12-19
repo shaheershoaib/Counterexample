@@ -59,12 +59,22 @@ final class Investigation: ObservableObject {
     var question: String { report?.question ?? insight?.question ?? cue?.question ?? "" }
     var assumption: String { insight?.assumption ?? cue?.assumption ?? "" }
 
+    private(set) var reviewID = UUID()
+    private var reviewDocuments: [(String,String)] = []
+    var material: ReviewMaterial {
+        let id = reviewID, current = scope
+        let matches = report?.matches.map { ($0.source + " · " + $0.name,$0.detail) }
+        return ReviewMaterial(documents:preference == "-" ? [] : matches ?? reviewDocuments,valid:{ [weak self] in
+            self?.reviewID == id && self?.scope == current
+        })
+    }
+
     var reviewPreview: String {
         if let report {
             let facts = report.matches.map { $0.source + " · " + $0.name + " · " + $0.detail }
             return ModelReview.preview(claim:text,evidence:[report.basis,report.coverage.joined(separator:", ")] + facts)
         }
-        return ModelReview.preview(claim:text,evidence:cue?.hits.map { $0.source + " · " + $0.text } ?? [])
+        return ModelReview.preview(claim:text,evidence:cue?.hits.map { $0.source + " · " + $0.text } ?? [],cueKind:cue?.kind)
     }
 
     func clear() {
@@ -74,6 +84,8 @@ final class Investigation: ObservableObject {
     }
 
     func resetResult() {
+        reviewID = UUID()
+        reviewDocuments = []
         task?.cancel()
         generation?.cancel()
         task = nil
@@ -183,6 +195,7 @@ final class Investigation: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             self.searching = false
             self.status = message.isEmpty ? "Checked project sources" : message
+            self.reviewDocuments = Array(docs.prefix(28))
             guard memory == nil, !docs.isEmpty else { return }
             for (title,content) in docs.prefix(28) { coach.add(String(content.prefix(12000)),source:title) }
             self.show(coach.suggest(value,force:true))

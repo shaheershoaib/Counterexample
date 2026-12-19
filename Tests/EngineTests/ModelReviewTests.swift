@@ -61,6 +61,24 @@ final class ModelReviewTests: XCTestCase {
         } catch ModelReview.Failure.unsupported {}
     }
 
+    func testBothProvidersParseOnlyCompleteSearchRequests() async throws {
+        for provider in [ModelReview.Provider.openAI,.anthropic] {
+            for text in ["LOOKUP refunds","LOOKUP ./notes"] {
+                let service = ModelReview { _ in
+                    let body = provider == .openAI ?
+                        #"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"\#(text)"}]}]}"# :
+                        #"{"stop_reason":"end_turn","content":[{"type":"text","text":"\#(text)"}]}"#
+                    return (200,Data(body.utf8))
+                }
+                do {
+                    let value = try await service.review(provider:provider,model:"test",apiKey:"fixture",preview:ReviewSearch.offer + "Check")
+                    XCTAssertEqual(text,"LOOKUP refunds")
+                    XCTAssertEqual(value,text)
+                } catch ModelReview.Failure.invalid { XCTAssertEqual(text,"LOOKUP ./notes") }
+            }
+        }
+    }
+
     func testClaudeMustFinishBeforeShowingAnAnswer() async throws {
         for stop in [nil,"pause_turn","max_tokens","refusal"] {
             let model = ModelReview { _ in

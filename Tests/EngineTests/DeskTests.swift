@@ -4,16 +4,41 @@ import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testReviewFollowsTheProjectAndPrototypeAcrossTurns() {
+        let desk = Desk()
+        desk.retaining = false
+        var prior = Conversation()
+        prior.project = "custom:birch"
+        desk.records = [prior]
+        desk.hear("The Birch prototype handles order edits.",speaker:.others)
+        XCTAssertEqual(desk.current.project,"custom:birch")
+        let start = Date()
+        desk.hear("It took four hours to make those edits.",speaker:.others)
+        let elapsed = -start.timeIntervalSinceNow * 1000
+        print("Live prototype question after text arrived in \(elapsed) ms")
+        XCTAssertLessThan(elapsed,150)
+        XCTAssertEqual(desk.meeting.cue?.kind,"Prototype estimate")
+        XCTAssertTrue(desk.livePreview.contains("real API"))
+        XCTAssertTrue(desk.livePreview.contains("permission checks"))
+        XCTAssertTrue(desk.livePreview.contains("Birch prototype"))
+        XCTAssertTrue(desk.livePreview.contains("Claim\nIt took four hours"))
+    }
+
     @MainActor func testReviewKeepsClaimAfterLongPriorTurn() {
         let desk = Desk()
         desk.meeting.hear(String(repeating:"Planning. ",count:240))
         desk.meeting.hear("The prototype took four hours.",force:true)
         let first = desk.livePreview
+        let original = desk.liveMaterial
         XCTAssertTrue(first.contains("Claim\nThe prototype took four hours."))
         XCTAssertTrue(first.contains("Planning."))
         desk.meeting.hear("The prototype took six hours.",force:true)
         XCTAssertTrue(desk.livePreview.contains("Claim\nThe prototype took six hours."))
         XCTAssertNotEqual(first,desk.livePreview)
+        XCTAssertFalse(original.valid())
+        let changed = desk.liveMaterial
+        desk.clearSources()
+        XCTAssertFalse(changed.valid())
     }
 
     @MainActor func testReviewRejectsOtherProviderKeyInOutgoingFields() async {

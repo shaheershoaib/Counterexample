@@ -37,7 +37,7 @@ struct CheckView: View {
                     }
                 } label: {
                     Label(projectTitle,systemImage:"folder").lineLimit(1).truncationMode(.middle)
-                }.frame(maxWidth:210)
+                }.frame(maxWidth:210,alignment:.leading)
                 Spacer()
                 if !check.text.isEmpty || !check.notice.isEmpty { Button("Clear") { check.clear() } }
                 Button("Investigate") { check.analyze(check.text,desk:desk) }
@@ -62,7 +62,8 @@ struct CheckView: View {
                                 Text("Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                                 Spacer()
                                 if !check.searching {
-                                    ModelReviewButton(settings:desk.models,preview:check.reviewPreview)
+                                    ModelReviewButton(settings:desk.models,preview:check.reviewPreview,material:check.material)
+                                        .id(check.reviewID)
                                 }
                                 Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
                                     .buttonStyle(.borderless).accessibilityLabel("Copy question")

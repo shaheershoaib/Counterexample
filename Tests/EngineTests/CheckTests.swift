@@ -31,6 +31,25 @@ final class CheckTests: XCTestCase {
         XCTAssertTrue(check.text.isEmpty)
     }
 
+    @MainActor func testSearchMaterialOnlyFollowsCurrentCheck() async {
+        let desk = Desk()
+        desk.projects = ["Birch","Quillbird"]
+        let check = desk.check
+        check.useModel = false
+        check.fetch = { request in ([("Guide","Project " + request.name)],"") }
+        check.analyze("Birch always approves exports",desk:desk)
+        for _ in 0..<100 where check.searching { await Task.yield() }
+        let initial = check.material
+        XCTAssertEqual(initial.documents.first?.1,"Project Birch")
+        check.analyze("Quillbird always approves exports",desk:desk)
+        XCTAssertFalse(initial.valid())
+        for _ in 0..<100 where check.searching { await Task.yield() }
+        XCTAssertEqual(check.material.documents.map(\.1),["Project Quillbird"])
+        check.preference = "-"
+        check.analyze("Birch always approves exports",desk:desk)
+        XCTAssertTrue(check.material.documents.isEmpty)
+    }
+
     @MainActor func testIncomingSelectionHonorsTextOnlyWithoutInheritingAPinnedProject() {
         let desk = Desk()
         desk.projects = ["Quillbird"]
@@ -64,10 +83,14 @@ final class CheckTests: XCTestCase {
         XCTAssertTrue(check.question.contains("Postgres"))
         XCTAssertTrue(check.reviewPreview.contains("birch-rest"))
         XCTAssertTrue(check.reviewPreview.contains("volume"))
+        let material = check.material
+        XCTAssertTrue(material.documents.contains { $0.1.contains("Postgres") })
         XCTAssertTrue(check.report?.matches.first?.detail.contains("api") == true)
         XCTAssertTrue(desk.records.isEmpty)
         desk.localRoot = FileManager.default.temporaryDirectory
         desk.chooseFolder()
+        XCTAssertFalse(material.valid())
+        XCTAssertTrue(check.material.documents.isEmpty)
         XCTAssertNil(check.report)
         check.preference = "-"
         desk.receive(Selection(text:claim,notice:nil))

@@ -256,7 +256,8 @@ private struct Focus: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack(spacing:12) {
-                    ModelReviewButton(settings:desk.models,preview:desk.livePreview).id(cue.id)
+                    ModelReviewButton(settings:desk.models,preview:desk.livePreview,material:desk.liveMaterial)
+                        .id(cue.id).id(desk.revision)
                     if !desk.example && !desk.replaying {
                         Button("Investigate in Check") { desk.investigateCue() }.buttonStyle(.borderless)
                     }

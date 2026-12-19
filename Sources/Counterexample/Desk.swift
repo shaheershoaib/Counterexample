@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class Desk: ObservableObject {
     let check = Investigation()
-    let models = ReviewSettings()
+    let models = ReviewSettings(defaults:.standard)
 
     func investigateCue() {
         guard let cue = meeting.cue else { return }
@@ -16,8 +16,17 @@ final class Desk: ObservableObject {
         guard let cue = meeting.cue else { return "" }
         let context = meeting.context.map { "Earlier in this meeting: " + $0 }
         let sources = cue.hits.map { $0.source + " · " + $0.text }
-        return ModelReview.preview(claim:cue.trigger,evidence:context + sources)
+        return ModelReview.preview(claim:cue.trigger,evidence:context + sources,cueKind:cue.kind)
     }
+    var liveMaterial: ReviewMaterial {
+        let id = meeting.cue?.id, version = revision, scope = current.project
+        let files = example || replaying ? [] : manualSources + foundSources
+        return ReviewMaterial(documents:files,valid:{ [weak self] in
+            guard let self else { return false }
+            return self.revision == version && self.meeting.cue?.id == id && self.current.project == scope
+        })
+    }
+
     @Published var current = Conversation()
     @Published var records: [Conversation] = []
     @Published var retaining = true
@@ -82,7 +91,7 @@ final class Desk: ObservableObject {
     var replaying = false
     var callStart = Date()
     var absentSince: Date?
-    private var revision = UUID()
+    private(set) var revision = UUID()
     @Published var expanded = false
     @Published var pane = Pane.evidence
     @Published var pinned = true
