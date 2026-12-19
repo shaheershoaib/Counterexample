@@ -52,7 +52,7 @@ struct Details: View {
                             TranscriptLine(desk:desk,record:desk.current,turn:turn)
                         }
                     case .saved:
-                        if desk.meeting.saved.isEmpty { Text("Bookmark a question to keep it here until you end the meeting.") }
+                        if desk.meeting.saved.isEmpty { Text("Bookmark a question to keep it here during this meeting.") }
                         ForEach(desk.meeting.saved, id: \.self) { text in
                             HStack(alignment: .firstTextBaseline) {
                                 Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -84,7 +84,7 @@ struct EntrySheet: View {
                     ForEach(AudioSource.allCases, id: \.self) { input in Text(input.rawValue) }
                 }.pickerStyle(.segmented).labelsHidden()
                 Text(desk.input.instructions)
-                Toggle("Save transcript and questions to History",isOn:$desk.retaining).disabled(!desk.meeting.turns.isEmpty)
+                Toggle("Save transcript, challenges and evidence in Memory",isOn:$desk.retaining).disabled(!desk.meeting.turns.isEmpty)
                 Text("Get everyone’s consent before starting. Share only the demo window so your questions stay private.").fontWeight(.medium)
                 Text("US English · On-device speech recognition · No audio files saved").font(.caption).foregroundStyle(.secondary)
             case .project:

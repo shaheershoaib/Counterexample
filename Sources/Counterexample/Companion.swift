@@ -34,6 +34,7 @@ extension Desk {
     }
 
     func move(_ id: UUID, to scope: String?) {
+        check.invalidateEvidence()
         if id == current.id {
             clearSources(keepManual:true)
             current.project = scope
@@ -89,7 +90,7 @@ extension Desk {
     }
 
     var readyForDetection: Bool {
-        !example && !replaying && !paused && !browsingHistory && modal == nil && (ended || (meeting.history.isEmpty && draft.isEmpty &&
+        !example && !replaying && !paused && modal == nil && (ended || (!manual && meeting.history.isEmpty && draft.isEmpty &&
           manualSources.isEmpty && project == nil && audio.status == nil && !holdContext))
     }
 
@@ -152,7 +153,7 @@ extension Desk {
         client = nil
         ended = true
         cancelLookups()
-        feedback = retaining && !current.turns.isEmpty && historyError.isEmpty ? "Call ended. Open History to review it." : "Call ended."
+        feedback = retaining && !current.turns.isEmpty && historyError.isEmpty ? "Call ended. Open Memory to review it." : "Call ended."
     }
 
     func cancelLookups() {

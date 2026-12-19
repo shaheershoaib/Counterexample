@@ -1,0 +1,84 @@
+import XCTest
+@testable import Engine
+@testable import Counterexample
+
+final class CheckTests: XCTestCase {
+    @MainActor func testCheckIsSeparateAndCitesOnlyItsProject() throws {
+        let desk = Desk()
+        desk.holdContext = true
+        desk.hear("Live meeting statement")
+        desk.draft = "Unsent"
+        var prior = Conversation(), other = Conversation()
+        prior.project = "custom:quillbird"
+        other.project = "custom:seaside"
+        prior.turns = [Turn("We agreed to ship the invoice export Friday.",speaker:.others)]
+        other.turns = [Turn("We agreed to ship the invoice export Sunday.",speaker:.you)]
+        desk.records = [prior,other]
+        let check = desk.check
+        check.useModel = false
+        check.analyze("Quillbird invoice export will ship Monday.",desk:desk)
+        XCTAssertEqual(check.cue?.kind,"Possible change")
+        XCTAssertTrue(check.cue?.hits.first?.text.contains("Friday") == true)
+        XCTAssertEqual(check.cue?.hits.count,1)
+        XCTAssertEqual(desk.meeting.history,["Live meeting statement"])
+        XCTAssertEqual(desk.draft,"Unsent")
+        XCTAssertEqual(desk.records,[prior,other])
+        check.analyze("Quillbird and Seaside invoice export",desk:desk)
+        XCTAssertTrue(check.cue?.hits.isEmpty == true)
+        XCTAssertNil(check.scope)
+        check.clear()
+        XCTAssertNil(check.cue)
+        XCTAssertTrue(check.text.isEmpty)
+    }
+
+    @MainActor func testIncomingSelectionHonorsTextOnlyWithoutInheritingAPinnedProject() {
+        let desk = Desk()
+        desk.projects = ["Quillbird"]
+        desk.repositories = ["one/Quillbird"]
+        desk.check.useModel = false
+        desk.check.preference = "-"
+        desk.check.fetch = { _ in ([], "") }
+        desk.receive(Selection(text:"Quillbird always approves refunds.",notice:nil))
+        XCTAssertNil(desk.check.scope)
+        XCTAssertFalse(desk.check.searching)
+        desk.check.preference = "github:one/quillbird"
+        desk.receive(Selection(text:"Invoices are always late.",notice:nil))
+        XCTAssertNil(desk.check.scope)
+        XCTAssertEqual(desk.check.preference,"")
+    }
+
+    @MainActor func testLateProviderAndAmbiguity() async throws {
+        let desk = Desk()
+        desk.projects = ["Quillbird","Seaside"]
+        desk.repositories = ["one/Quillbird","one/Seaside"]
+        let check = desk.check
+        check.useModel = false
+        var keys: [String] = []
+        check.fetch = { request in
+            keys.append(request.key)
+            try? await Task.sleep(for:.milliseconds(70))
+            return ([("Guide","The invoice export runs late.")],"")
+        }
+        check.analyze("Quillbird and Seaside always approve invoices.",desk:desk)
+        XCTAssertFalse(check.searching)
+        check.analyze("Quillbird always approves the invoice export.",desk:desk)
+        for _ in 0..<50 where keys.isEmpty { try await Task.sleep(for:.milliseconds(2)) }
+        XCTAssertEqual(keys,["quillbird"])
+        check.analyze("Is the mailing address field wrong?",desk:desk)
+        try await Task.sleep(for:.milliseconds(120))
+        XCTAssertEqual(check.cue?.kind,"Field mapping")
+        XCTAssertFalse(check.searching)
+        XCTAssertTrue(check.cue?.hits.isEmpty == true)
+    }
+
+    @MainActor func testOnDeviceCheckWhenRequested() async throws {
+        guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
+        let desk = Desk()
+        desk.check.analyze("Every refund is approved automatically.",desk:desk)
+        for _ in 0..<240 where desk.check.thinking { try await Task.sleep(for:.milliseconds(50)) }
+        print("FIXTURE Check",desk.check.assumption,desk.check.question)
+        XCTAssertFalse(desk.check.thinking)
+        XCTAssertTrue(desk.check.question.hasSuffix("?"))
+        XCTAssertNotNil(desk.check.insight)
+    }
+}

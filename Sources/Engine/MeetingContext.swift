@@ -131,7 +131,7 @@ public enum MeetingContext {
         [event.title,excerpt(event.notes)].compactMap { $0 }.joined(separator:"\n")
     }
 
-    static func excerpt(_ text: String) -> String? {
+    public static func excerpt(_ text: String) -> String? {
         let lines = text.prefix(32_000).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(600)
         // Preserve line numbers even when removing a whole block of sensitive text.
         var endMarker: String?

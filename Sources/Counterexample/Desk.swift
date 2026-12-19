@@ -4,10 +4,40 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class Desk: ObservableObject {
+    let check = Investigation()
     @Published var current = Conversation()
     @Published var records: [Conversation] = []
     @Published var retaining = true
-    @Published var browsingHistory = false
+    @Published var memoryID: UUID?
+    enum Surface: String, CaseIterable {
+        case live = "Live", check = "Check", memory = "Memory"
+        var icon: String {
+            switch self {
+            case .live: return "waveform"
+            case .check: return "text.magnifyingglass"
+            case .memory: return "books.vertical"
+            }
+        }
+    }
+    @Published var surface = Surface.live
+    @Published var manual = false
+    var idle: Bool {
+        !manual && !ended && client == nil && appointment == nil && choices.isEmpty &&
+            !example && !replaying && audio.status == nil && meeting.turns.isEmpty && project == nil &&
+            current.project == nil && manualSources.isEmpty && !holdContext
+    }
+
+    func receive(_ selection: Selection) {
+        surface = .check
+        check.clear()
+        if let text = selection.text { check.analyze(text,desk:self) }
+        else { check.notice = selection.notice ?? "" }
+    }
+
+    func openMemory(_ id: UUID?) {
+        memoryID = id
+        surface = .memory
+    }
     @Published var historyError = ""
     var store: HistoryStore?
     var recallEnabled = false
@@ -72,6 +102,7 @@ final class Desk: ObservableObject {
     func reset(sample: Bool = false, switching: Bool = false) {
         audio.stop()
         current = Conversation()
+        manual = false
         nextVoice = 1
         recallEnabled = false
         retaining = true
@@ -152,6 +183,9 @@ final class Desk: ObservableObject {
         modelStatus = ""
         refining = false
         guard let cue = meeting.cue else { return }
+        if retaining, !example, !replaying, let turn = meeting.cueTurn, current.turns.contains(where:{ $0.id == turn.id }) {
+            current.capture(cue,at:turn)
+        }
         remember(cue.question)
         let speaker = meeting.cueTurn?.label(meeting.names) ?? "Others"
         guard OnDevice.ready else {
@@ -198,7 +232,7 @@ final class Desk: ObservableObject {
         do {
             records = try archive.load()
             if archive.unreadable > 0 { historyError = "\(archive.unreadable) meetings couldn’t be opened." }
-        } catch { historyError = "History unavailable. Check Keychain access and reopen Counterexample." }
+        } catch { historyError = "Memory unavailable. Check Keychain access and reopen Counterexample." }
     }
 
     @discardableResult
@@ -223,9 +257,8 @@ final class Desk: ObservableObject {
     }
 
     func remember(_ question: String) {
-        guard retaining, !example, !replaying, !current.turns.isEmpty,
-              !current.questions.contains(question) else { return }
-        current.questions.append(question)
+        guard retaining, !example, !replaying, !current.turns.isEmpty else { return }
+        if !current.questions.contains(question) { current.questions.append(question) }
         checkpoint()
     }
 
@@ -236,6 +269,7 @@ final class Desk: ObservableObject {
     }
 
     func rename(_ id: UUID, voice: Int, name: String) {
+        check.invalidateEvidence()
         let clean = String(name.split(whereSeparator:\.isWhitespace).joined(separator:" ").prefix(48))
         if id == current.id {
             meeting.names[voice] = clean.isEmpty ? nil : clean
@@ -249,6 +283,7 @@ final class Desk: ObservableObject {
     }
 
     func assign(_ id: UUID, turn: UUID, voice: Int?) {
+        check.invalidateEvidence()
         if id == current.id {
             if let voice { nextVoice = max(nextVoice,voice + 1) }
             meeting.assign(turn,voice:voice)
@@ -266,10 +301,12 @@ final class Desk: ObservableObject {
         guard let store else { return }
         do {
             try store.remove(id)
+            check.invalidateEvidence()
             records.removeAll { $0.id == id }
             if id == current.id {
                 retaining = false
                 current.turns = []
+                current.challenges = nil
                 current.questions = []
                 current.saved = []
             }

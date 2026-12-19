@@ -16,6 +16,11 @@ private final class CompanionPanel: NSPanel {
 @MainActor
 final class Lifetime: NSObject, NSApplicationDelegate {
     private let desk = Desk()
+    private lazy var selectionService = SelectionService { [weak self] selection in
+        guard let self else { return }
+        self.desk.receive(selection)
+        self.present(focus:true)
+    }
     private var item: NSStatusItem!
     private var panel: CompanionPanel!
     private var subscriptions = Set<AnyCancellable>()
@@ -63,8 +68,15 @@ final class Lifetime: NSObject, NSApplicationDelegate {
             .receive(on:RunLoop.main).sink { [weak self] question in
                 guard let self, question != nil, self.desk.audio.status != nil, self.desk.pinned,
                       !self.panel.isVisible else { return }
+                self.desk.surface = .live
                 self.present(focus:false)
             }.store(in:&subscriptions)
+        desk.$client.removeDuplicates().receive(on:RunLoop.main).sink { [weak self] client in
+            guard let self, client != nil, !self.panel.isVisible else { return }
+            self.desk.surface = .live
+            self.present(focus:false)
+        }.store(in:&subscriptions)
+        desk.check.shortcutAvailable = selectionService.register()
         update()
         monitor = Task { await desk.monitor() }
         let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "dev"
@@ -92,7 +104,9 @@ final class Lifetime: NSObject, NSApplicationDelegate {
             func add(_ title:String, _ action:Selector) {
                 menu.addItem(withTitle:title,action:action,keyEquivalent:"").target = self
             }
-            add("Open Counterexample",#selector(openPanel))
+            add("Live",#selector(openLive))
+            add("Check text",#selector(openCheck))
+            add("Memory",#selector(openMemory))
             if desk.audio.status != nil { add("Stop listening",#selector(stop)) }
             add(desk.paused ? "Resume call detection" : "Pause call detection",#selector(pause))
             menu.addItem(.separator())
@@ -104,6 +118,9 @@ final class Lifetime: NSObject, NSApplicationDelegate {
         else { openPanel() }
     }
 
+    @objc private func openLive() { desk.surface = .live; openPanel() }
+    @objc private func openCheck() { desk.surface = .check; openPanel() }
+    @objc private func openMemory() { desk.surface = .memory; openPanel() }
     @objc private func openPanel() { present(focus:true) }
     @objc private func stop() { desk.audio.stop() }
     @objc private func pause() { desk.toggleDetection() }
@@ -127,6 +144,7 @@ final class Lifetime: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
+        selectionService.unregister()
         monitor?.cancel()
         desk.cancelLookups()
         desk.audio.stop()

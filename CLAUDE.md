@@ -4,3 +4,5 @@ Personal macOS app by Shaheer Shoaib. The shaheershoaib/Counterexample repositor
 Run swift test and ./build.sh. The local release is dist/Counterexample.app. Verify the speech bubble, practice call, a separate manual session and evidence clearing. Never start real audio in automated tests. Use synthetic fixtures. Connection checks are local opt-in. Read README.md for source boundaries and troubleshooting.
 
 Audio regressions use the three synthetic English voice fixtures documented in README.md. Run ./build.sh first to populate the verified speaker model in .build, then run SYNTHETIC_VOICES with swift test. Never commit model weights, transcripts, history keys or .meeting files. Use injected test keys under temporary directories. Keep the model notices in the release bundle.
+
+Keep Check isolated from Live and Memory. Verify the shortcut fallback, a Services selection, Text only, project boundaries and late results. Check review-to-transcript links, older records and withdrawal of linked evidence on deletion. Use CHECK_LOCAL_MODEL=1 for the optional on-device test. Never enable Accessibility or audio access automatically.

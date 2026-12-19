@@ -2,22 +2,36 @@
 
 A menu bar companion for macOS 26 by **Shaheer Shoaib**. One question stays in view while you talk. Expand **Evidence** to check what led to it.
 
-## On your next call
+## Live, Check and Memory
+
+Use **Live** during a call, **Check** for a claim you find anywhere, and **Memory** to revisit a meeting. Switching tabs leaves the current session alone. A listening indicator and Stop control stay visible while using Check or Memory.
+
+### Check selected text
+
+Highlight text in an app and press **Control + Option + Command + C** while Counterexample is running. The shortcut needs Accessibility permission for Counterexample. Open the settings from Check. You can also use **Services → Check with Counterexample** in apps that offer it, or paste into Check and press **Command + Return**. The app only requests a selection on demand. It skips protected fields, never monitors the clipboard and cannot read images. Choose up to 16 KB of text.
+
+Check offers a question and an assumption to test. Apple Intelligence can add a possible exception on supported Macs, using the first 3,600 characters and short references. A unique project match can bring in earlier meetings and connected sources. Only a known project keyword goes into a connected search. Select a project to disambiguate, or choose **Text only** to disable lookups for subsequent checks until you change it or quit. A manually selected project applies to the current check. **Clear** removes the selection and results. Check does not save to Memory or add to Live.
+
+### On your next call
 
 1. Open Counterexample. Click the speech bubble in the menu bar to open or hide it. After the first launch of a new version the panel stays closed at startup. Select **Open at login** in the three-dot menu if you want it available after signing in.
 2. Join a call. The menu bar shows **Call** once a supported app has sustained two-way audio activity. Counterexample checks your calendar and looks for a matching project. If more than one event fits, choose one. Use **Project** to correct a match or turn automatic sources off for this meeting.
 3. Get everyone's consent. Choose **Listen**, leave **Both** selected, then **Start listening**. Your mic is **You**. Other voices come from Mac audio, including other apps. Wear headphones to prevent echo. Choose **Mac audio** for remote audio alone or **Microphone** to separate voices in the room. Share just your demo window.
 4. Check the suggested question and its evidence before using it. Pin the panel to bring it forward for new voice questions. **AI wording** offers an alternative when Apple Intelligence is available. Save or dismiss questions as you go.
-5. Click **Stop** to stop listening. Right-click the speech bubble for quick controls, including stop, pause detection and quit. Hiding the panel leaves the session running. Choose **End meeting** between clients. Open **History** to search or delete saved meetings.
+5. Click **Stop** to stop listening. Right-click the speech bubble for quick controls, including stop, pause detection and quit. Hiding the panel leaves the session running. Choose **End meeting** between clients. Open **Memory** to search or delete saved meetings.
 
-**No audio needed.** Type a comment and press Return. Try "We always approve refunds automatically" in Discovery. Demo focuses on disputed details. Discovery explores exceptions. The practice call in the three-dot menu uses fictional camping reservations. **Replay transcript** steps through a pasted transcript one turn at a time. Replays keep manual references but exclude meeting history and connected evidence.
+**No audio needed.** Select **Start a typed meeting** in Live or **Type** during a call, enter what someone said and press Return. Try "We always approve refunds automatically" in Discovery. Demo focuses on disputed details. Discovery explores exceptions. The practice call in the three-dot menu uses fictional camping reservations. **Replay transcript** steps through a pasted transcript one turn at a time. Replays keep manual references but exclude meeting history and connected evidence.
 
-## Speakers and history
+## Speakers and Memory
 
-- **Transcript** shows who spoke. Click **Speaker 1** to enter a name, confirm a suggested introduction, clear a name, or change just that line. Changes work in **History** too. Names apply to one meeting. Stopping and restarting audio starts a new set of estimates. Short replies, fast handoffs, overlap, echo and background audio can cause missing or incorrect labels. Verify before attributing a decision.
-- **Save history on this Mac** starts on for each new meeting. Turn it off before speaking or typing for an unsaved session. Saved meetings include typed comments, transcript text, speaker labels, the meeting title, project, questions and bookmarks. The live view holds 300 turns. History keeps saved text beyond that window, up to 4,000 characters per turn. Practice and replay sessions stay out of history. No recordings or voice profiles are saved.
+Browse meetings by date in the list or enter a name, phrase, question or excerpt. **Review** puts the challenged statement, assumption, suggested question and related evidence together. Select the statement to jump to its line in **Transcript**. Spoken lines with a question mark appear separately from suggestions. Punctuation can miss questions. Decision and follow-up sections use simple English phrase matches, so check the quote before treating it as a commitment. Earlier versions have transcripts and suggestions but lack the original challenge links.
+
+New saved meetings can include up to three short evidence excerpts per challenge. A citation to another meeting is a reference. Deleting or moving that earlier meeting out of the project hides its quote. A saved source excerpt reflects what was available at the time and can become outdated.
+
+- **Transcript** shows who spoke. Click **Speaker 1** to enter a name, confirm a suggested introduction, clear a name, or change just that line. Changes work in **Memory** too. Names apply to one meeting. Stopping and restarting audio starts a new set of estimates. Short replies, fast handoffs, overlap, echo and background audio can cause missing or incorrect labels. Verify before attributing a decision.
+- Saving in Memory starts on for each new meeting. Turn it off before speaking or typing for an unsaved session. Saved meetings include typed comments, transcript text, speaker labels, the meeting title, project, questions and bookmarks. The live view holds 300 turns. Memory keeps saved text beyond that window, up to 4,000 characters per turn. Practice and replay sessions stay out of history. No recordings or voice profiles are saved.
 - Each saved meeting is encrypted with AES-GCM under the current user's Application Support/Counterexample/History directory. The key is in the local Keychain. Replacing an ad hoc signed build may prompt for Keychain access. An inaccessible key prevents opening history. There is no cloud recovery. Delete removes the local meeting file. It cannot remove copies from backups or the clipboard. Deleting an active meeting stops saving it. End it to clear live text.
-- Internal meetings, client demos and discovery calls can share evidence through a matching project. **Project > Set a local project** links calls without needing a repository. Use a distinct project name. Correct a past meeting from **History**. An ambiguous project stem does not link history. **Clear sources** withdraws active evidence. Unlink a saved meeting separately in History.
+- Internal meetings, client demos and discovery calls can share evidence through a matching project. **Project > Set a local project** links calls without needing a repository. Use a distinct project name. Correct a past meeting from **Memory**. An ambiguous project stem does not link history. **Clear sources** withdraws active evidence. Unlink a saved meeting separately in Memory.
 - The app looks for decision phrases and open issues in up to 30 earlier meetings for the same project, retaining up to 400 candidate excerpts. It compares topic words, weekdays and numbers. Inspect the date, speaker and original quote in **Evidence**. These are prompts to check a possible change, not an authoritative record.
 
 ## Detection and scope
@@ -31,11 +45,13 @@ Detected sessions stop listening and clear active sources on a confirmed app swi
 - The signed-in GitHub CLI supplies up to 100 recently pushed repositories. The app uses their names for matching. It skips forks, archives and conflicting owners when selecting recent pull requests. Duplicate names across owners are excluded. Optional **Include local projects** reads selected project guides and Markdown notes from a folder you pick, for this run only.
 - A detected call or manual check reads the current primary Google Calendar through the installed Codex CLI. A previously authorized local calendar can serve as a fallback. With no project match, the meeting title and filtered agenda can still help. A distinctive project name in a typed or spoken turn can also trigger a match.
 - Matching can send a short project keyword to the signed-in search providers. Slack searches joined channels and excludes direct messages. Calendar looks for earlier related descriptions. Granola history requires an authorized connector with compatible results. You can still paste a Granola transcript. GitHub reads use the account already active in the CLI. Missing tools or permissions reduce coverage.
-- The app uses a short-lived read-only Codex app-server thread for connector calls. It does not ask a remote model to reason about the meeting. The CLI and services have their own data and logging policies. The app requests on-device US English speech recognition and keeps source documents in memory. It does not send transcripts as search queries, save recordings, send messages or write to project services. Clipboard copies live outside the session.
+- The app uses a short-lived read-only Codex app-server thread for connector calls. It does not ask a remote model to reason about the meeting. The CLI and services have their own data and logging policies. The app requests on-device US English speech recognition and keeps full source documents in memory. It does not send transcripts as search queries, save recordings, send messages or write to project services. Clipboard copies live outside the session.
 
 Questions use English phrase rules and up to three keyword-ranked excerpts. A match is a lead to investigate. Check dates and actual records. Individual notes and transcripts are limited to 1 MB. The engine indexes up to 12,000 source lines, each truncated to 640 characters. The latest 300 turns are available in the session.
 
 ## Troubleshooting
+
+If the shortcut fails, check the keyboard button in Check. Verify Accessibility access, try Services or paste instead. Reopen Counterexample after changing permissions. Use **Text only** for unexpected project matches. Quit to unregister the shortcut. Report persistent failures to the personal project using a fictional example.
 
 1. If no call appears, check the speech bubble for paused detection. Try **Check calendar** or type a turn.
 2. If context is missing, inspect **Evidence** and **Project**. Check that the intended GitHub CLI and Codex accounts are signed in.
@@ -59,7 +75,7 @@ Optional local checks use `CHECK_LOCAL_MODEL=1`, `CHECK_CONNECTIONS=1` and an au
 
 | Pilot check | Status | Evidence or follow-up |
 | --- | --- | --- |
-| Failure alerts | DEFERRED | Stream and archive failures appear in the window. Add a silent-input warning. |
+| Failure alerts | DEFERRED | Shortcut registration, stream and archive failures appear in the window. Add a silent-input warning. |
 | Runbook | PASS | Five recovery steps above. |
 | Diagnostics | DEFERRED | Provider errors and availability are visible. Add diagnostics for dropped audio without recording content. |
 | Rollback | PASS | Stop, pause, quit or replace the local app. No remote project writes. |

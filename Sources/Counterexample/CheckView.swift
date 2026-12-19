@@ -1,0 +1,129 @@
+import SwiftUI
+import Engine
+import ApplicationServices
+
+struct CheckView: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var check: Investigation
+    @State private var help = false
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            HStack {
+                Text("Check a claim").font(.title2.weight(.semibold))
+                Spacer()
+                Button { help.toggle() } label: {
+                    Label(check.shortcutAvailable ? Selection.shortcut : "Shortcut unavailable",systemImage:"keyboard")
+                }.buttonStyle(.borderless).popover(isPresented:$help) { instructions }
+            }
+            ZStack(alignment:.topLeading) {
+                TextEditor(text:Binding(get:{ check.text },set:{ check.resetResult(); check.text = $0 }))
+                    .font(.body).scrollContentBackground(.hidden).padding(7)
+                    .accessibilityLabel("Text to investigate")
+                if check.text.isEmpty {
+                    Text("Paste a statement, requirement or promise…").foregroundStyle(.secondary)
+                        .padding(.horizontal,12).padding(.vertical,8).allowsHitTesting(false)
+                }
+            }.frame(height:check.cue == nil ? 106 : 72)
+                .background(Color(nsColor:.textBackgroundColor),in:RoundedRectangle(cornerRadius:8))
+                .overlay(RoundedRectangle(cornerRadius:8).stroke(.quaternary))
+            HStack {
+                Menu {
+                    Button("Detect project") { setProject("") }
+                    Button("Text only") { setProject("-") }
+                    Divider()
+                    ForEach(desk.availableScopes,id:\.self) { item in
+                        Button(item.replacingOccurrences(of:"github:",with:"GitHub · ").replacingOccurrences(of:"custom:",with:"Local · ").replacingOccurrences(of:"local:",with:"Folder · ")) { setProject(item) }
+                    }
+                } label: {
+                    Label(projectTitle,systemImage:"folder").lineLimit(1).truncationMode(.middle)
+                }.frame(maxWidth:210)
+                Spacer()
+                if !check.text.isEmpty || !check.notice.isEmpty { Button("Clear") { check.clear() } }
+                Button("Investigate") { check.analyze(check.text,desk:desk) }
+                    .keyboardShortcut(.return,modifiers:.command).buttonStyle(.borderedProminent)
+                    .disabled(check.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+            if !check.notice.isEmpty {
+                Text(check.notice).font(.callout).fixedSize(horizontal:false,vertical:true)
+            }
+            if check.cue != nil {
+                Divider()
+                ScrollView {
+                    VStack(alignment:.leading,spacing:14) {
+                        if check.searching || check.thinking {
+                            HStack {
+                                ProgressView().controlSize(.small)
+                                Text(check.searching ? "Looking for project evidence…" : "Thinking on this Mac…")
+                            }.font(.callout).foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text("Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
+                                .buttonStyle(.borderless).accessibilityLabel("Copy question")
+                        }
+                        Text(check.question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
+                        line("Assumption to test",check.assumption)
+                        if let insight = check.insight { line("Possible exception",insight.exception) }
+                        let hits = check.cue?.hits ?? []
+                        if !hits.isEmpty {
+                            Text("Related evidence").font(.headline)
+                            ForEach(hits) { hit in EvidenceLine(hit:hit) }
+                        } else if !check.searching {
+                            Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
+                        }
+                        if !check.status.isEmpty { Text(check.status).font(.caption).foregroundStyle(.secondary) }
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(.bottom,8)
+                }.frame(height:275)
+            } else {
+                Divider()
+                Text("From another app").font(.headline)
+                Text("Select text and press Control + Option + Command + C. You can also choose Services → Check with Counterexample.")
+                    .fixedSize(horizontal:false,vertical:true)
+                if !AXIsProcessTrusted() { settingsButton }
+                Button("Try a sample claim") {
+                    check.clear()
+                    check.analyze("Every refund is approved automatically.",desk:desk)
+                }.buttonStyle(.borderless)
+            }
+            Label(check.preference == "-" ? "Text only stays on until you choose a project or restart the app." : "Check stays out of Memory. Connected searches use the project name only.",systemImage:"lock")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.padding(20)
+    }
+
+    private var instructions: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("Check selected text").font(.headline)
+            Text(check.shortcutAvailable ? "Press ⌃⌥⌘C while text is selected in another app. The shortcut needs Accessibility access for Counterexample." : "Another app may be using ⌃⌥⌘C. Use Services or paste your selection here.")
+            Text("If an app doesn’t expose its selection, use its Services menu or paste here. Protected fields are skipped.")
+            if !AXIsProcessTrusted() { settingsButton }
+        }.padding().frame(width:305)
+    }
+
+    private var settingsButton: some View {
+        Button("Open Accessibility settings") {
+            if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    private var projectTitle: String {
+        if check.preference == "-" { return "Text only" }
+        if let scope = check.scope { return Investigation.name(scope) }
+        return check.preference.isEmpty ? "Detect project" : Investigation.name(check.preference)
+    }
+
+    private func setProject(_ choice: String) {
+        check.preference = choice
+        if !check.text.isEmpty { check.analyze(check.text,desk:desk) }
+    }
+
+    private func line(_ label: String, _ value: String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(label).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            Text(value).textSelection(.enabled)
+        }
+    }
+}

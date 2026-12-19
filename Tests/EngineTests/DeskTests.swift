@@ -31,6 +31,34 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(try store.load().allSatisfy { !$0.matches("private") })
     }
 
+    @MainActor func testWorkspaceSwitchingAndManualState() {
+        let desk = Desk()
+        XCTAssertEqual(desk.surface,.live)
+        XCTAssertTrue(desk.idle)
+        desk.reset(sample:true)
+        desk.show(.evidence)
+        let id = desk.meeting.cue?.id
+        desk.check.useModel = false
+        desk.receive(Selection(text:"Always approve the import.",notice:nil))
+        XCTAssertEqual(desk.surface,.check)
+        XCTAssertFalse(desk.check.question.isEmpty)
+        desk.surface = .memory
+        desk.surface = .live
+        XCTAssertEqual(desk.meeting.cue?.id,id)
+        XCTAssertTrue(desk.expanded)
+        desk.reset()
+        desk.manual = true
+        XCTAssertFalse(desk.idle)
+        XCTAssertFalse(desk.readyForDetection)
+        desk.reset()
+        XCTAssertTrue(desk.idle)
+        desk.receive(Selection(text:nil,notice:"No selection"))
+        XCTAssertEqual(desk.check.notice,"No selection")
+        XCTAssertTrue(desk.check.text.isEmpty)
+        XCTAssertNil(desk.check.cue)
+        XCTAssertTrue(desk.readyForDetection)
+    }
+
     @MainActor func testHistoryPrivacyAndRecall() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }

@@ -6,6 +6,8 @@ public struct Passage: Identifiable, Equatable {
     public let source: String
     public let line: Int
     public let text: String
+    public internal(set) var meetingID: UUID? = nil
+    public internal(set) var turnID: UUID? = nil
 }
 public struct Cue: Identifiable {
     public let id = UUID()
@@ -13,6 +15,22 @@ public struct Cue: Identifiable {
     public let question: String
     public let hits: [Passage]
     public let trigger: String
+
+    public var assumption: String {
+        switch kind {
+        case "Possible change": return "The earlier decision and the current plan refer to the same scope."
+        case "Open issue": return "The earlier blocker has been resolved."
+        case "Prior decision", "Earlier decision": return "The original agreement still applies."
+        case "Field mapping": return "The displayed value comes from the intended source field."
+        case "Count check": return "Both figures count the same records over the same period."
+        case "Commitment": return "The people and dependencies needed to deliver are ready."
+        case "Exception": return "The rule holds even for unusual cases."
+        case "Visibility": return "Everyone covered by this rule should have the same access."
+        case "Scope": return "The proposed change is necessary to solve the underlying problem."
+        case "Discovery": return "The usual process also works when something goes wrong."
+        default: return "The example is representative and the expected outcome is clear."
+        }
+    }
 }
 public struct Coach {
     public private(set) var items: [Passage] = []
@@ -43,6 +61,18 @@ public struct Coach {
             items.append(Passage(source: source, line: i + 1, text: line))
             terms.append(keys)
             for key in keys { frequency[key, default: 0] += 1 }
+        }
+    }
+
+    public mutating func addTranscript(_ record: Conversation) {
+        let day = record.started.formatted(date:.abbreviated,time:.omitted)
+        for (index,turn) in record.turns.enumerated().suffix(150) where turn.speaker != .replay {
+            let words = Self.tokens(turn.text)
+            guard !words.isEmpty else { continue }
+            let source = "\(day) · \(record.title) · \(turn.label(record.names))"
+            items.append(Passage(source:source,line:index+1,text:String(turn.text.prefix(640)),meetingID:record.id,turnID:turn.id))
+            terms.append(words)
+            for key in words { frequency[key,default:0] += 1 }
         }
     }
 

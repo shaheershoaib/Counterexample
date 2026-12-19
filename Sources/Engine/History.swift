@@ -31,6 +31,54 @@ public struct Turn: Codable, Equatable, Identifiable {
     }
 }
 
+public struct Citation: Codable, Equatable {
+    private let meetingID: UUID?
+    private let turnID: UUID?
+    private let scope: String?
+    private let source: String
+    private let line: Int
+    private let excerpt: String
+
+    init(_ hit: Passage, scope: String?) {
+        self.scope = scope
+        meetingID = hit.meetingID
+        turnID = hit.turnID
+        line = hit.line
+        // Never duplicate another meeting's text or speaker in the archive.
+        source = meetingID == nil ? String(hit.source.prefix(180)) : ""
+        excerpt = meetingID == nil ? MeetingContext.excerpt(String(hit.text.prefix(500))) ?? "" : ""
+    }
+
+    public func resolve(in records: [Conversation], scope: String?) -> Passage? {
+        guard self.scope == scope else { return nil }
+        guard let meetingID else {
+            return excerpt.isEmpty ? nil : Passage(source:source,line:line,text:excerpt)
+        }
+        guard let scope, let event = records.first(where:{ $0.id == meetingID && $0.project == scope }),
+              let index = event.turns.firstIndex(where:{ $0.id == turnID }) else { return nil }
+        let turn = event.turns[index]
+        let day = event.started.formatted(date:.abbreviated,time:.omitted)
+        return Passage(source:"\(day) · \(event.title) · \(turn.label(event.names))",
+                       line:index+1,text:turn.text,meetingID:meetingID,turnID:turn.id)
+    }
+}
+
+public struct Challenge: Codable, Identifiable, Equatable {
+    public let id: UUID
+    public let kind: String
+    public let question: String
+    public let assumption: String
+    public var citations: [Citation]
+
+    public init(turn: Turn, cue: Cue, scope: String?) {
+        id = turn.id
+        kind = cue.kind
+        question = cue.question
+        assumption = cue.assumption
+        citations = cue.hits.prefix(3).map { Citation($0,scope:scope) }
+    }
+}
+
 public struct Conversation: Codable, Identifiable, Equatable {
     public var id = UUID()
     public var started = Date()
@@ -39,6 +87,7 @@ public struct Conversation: Codable, Identifiable, Equatable {
     public var project: String?
     public var turns: [Turn] = []
     public var names: [Int:String] = [:]
+    public var challenges: [Challenge]?
     public var questions: [String] = []
     public var saved: [String] = []
     public init() {}
@@ -49,9 +98,21 @@ public struct Conversation: Codable, Identifiable, Equatable {
 
     public var voices: [Int] { Set(turns.compactMap(\.voice)).union(names.keys).sorted() }
 
+    public mutating func capture(_ cue: Cue, at turn: Turn) {
+        let value = Challenge(turn:turn,cue:cue,scope:project)
+        if let i = challenges?.firstIndex(where:{ $0.id == turn.id }) {
+            // A background source lookup may enrich a suggestion after it appears.
+            if !value.citations.isEmpty { challenges?[i] = value }
+        } else {
+            if challenges == nil { challenges = [] }
+            challenges?.append(value)
+        }
+    }
+
     public func matches(_ term: String) -> Bool {
         func found(_ s: String) -> Bool { s.localizedCaseInsensitiveContains(term) }
         return term.isEmpty || found(title) || found(project ?? "") || questions.contains(where:found)
+            || challenges?.contains { found($0.kind) || found($0.assumption) } == true
             || saved.contains(where:found) || turns.contains { found($0.text) || found($0.label(names)) }
     }
 }

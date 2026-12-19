@@ -34,7 +34,7 @@ public struct Recall {
                 facts.removeAll { Self.overlaps(topic,$0.topic) && (!open || $0.open) }
                 guard open || decided else { continue }
                 let source = "\(day) · \(record.title) · \(turn.label(record.names))"
-                facts.append(Fact(topic:topic,open:open,passage:Passage(source:source,line:index+1,text:turn.text)))
+                facts.append(Fact(topic:topic,open:open,passage:Passage(source:source,line:index+1,text:turn.text,meetingID:record.id,turnID:turn.id)))
                 if facts.count > 400 { facts.removeFirst() }
             }
         }
