@@ -3,6 +3,62 @@ import XCTest
 @testable import Counterexample
 
 final class ReviewSearchTests: XCTestCase {
+    @MainActor func testAdvisorStartsOnlyWithConsentAndStaysScoped() async throws {
+        let desk = Desk()
+        desk.retaining = false
+        desk.manual = true
+        desk.holdContext = true
+        let settings = desk.models
+        settings.search = .automatic
+        settings.provider = .anthropic
+        settings.key = "fixture-key"
+        var sent: [String] = []
+        settings.live.perform = { provider,_,_,prompt in
+            XCTAssertEqual(provider,.anthropic)
+            sent.append(prompt)
+            if sent.count == 1 { return "LOOKUP order edits" }
+            return "The order screen uses sample records.\nCan customers save those edits?"
+        }
+        desk.manualSources = [("Guide","Order edits use sample records.")]
+        desk.hear("The order prototype took four hours so the app should be quick.")
+        XCTAssertTrue(sent.isEmpty)
+        settings.liveEnabled = true
+        desk.hear("I did this on the prototype environment.")
+        for _ in 0..<100 where settings.live.busy { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertEqual(sent.count,2)
+        XCTAssertTrue(sent.last?.contains("Order edits use sample records.") == true)
+        XCTAssertTrue(sent.first?.contains("four hours") == true)
+        XCTAssertEqual(desk.wording,"Can customers save those edits?")
+        XCTAssertTrue(desk.records.isEmpty)
+        desk.reset()
+        XCTAssertFalse(settings.liveEnabled)
+        XCTAssertTrue(settings.live.answer.isEmpty)
+        XCTAssertTrue(settings.live.requests.isEmpty)
+    }
+
+    @MainActor func testCheckCloudRequiresAnExplicitInvestigationAndCanBeRevoked() async throws {
+        let desk = Desk(), settings = desk.models
+        desk.check.useModel = false
+        settings.provider = .openAI
+        settings.key = "key-test"
+        settings.search = .automatic
+        settings.checkEnabled = true
+        var sent: [String] = []
+        settings.checkRun.perform = { _,_,_,prompt in sent.append(prompt); return "No material objection." }
+        desk.receive(Selection(text:"This applies to all orders.",notice:nil))
+        XCTAssertTrue(sent.isEmpty)
+        desk.check.preference = "-"
+        desk.check.analyze("All orders are ready.",desk:desk,explicit:true)
+        for _ in 0..<100 where settings.checkRun.busy { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertEqual(sent.count,1)
+        XCTAssertFalse(sent.first?.contains("LOOKUP") == true)
+        XCTAssertEqual(settings.checkRun.answer,"No material objection.")
+        settings.key = ""
+        XCTAssertTrue(settings.checkRun.answer.isEmpty)
+        XCTAssertFalse(settings.checkEnabled)
+        XCTAssertFalse(settings.liveEnabled)
+    }
+
     func testStrictQueryAndSourceFiltering() async throws {
         for malformed in ["LOOKUP ../../keys","LOOKUP orders;curl", "LOOKUP", "LOOKUP same\nmore", "LOOKUP a b c d e f"] {
             XCTAssertThrowsError(try ReviewSearch.query(malformed))

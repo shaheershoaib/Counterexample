@@ -6,7 +6,7 @@ import ServiceManagement
 @main
 struct CounterexampleApp: App {
     @NSApplicationDelegateAdaptor(Lifetime.self) var lifetime
-    var body: some Scene { Settings { EmptyView() } }
+    var body: some Scene { Settings { AdvisorSettings(desk:lifetime.desk,settings:lifetime.desk.models) } }
 }
 
 private final class CompanionPanel: NSPanel {
@@ -15,7 +15,7 @@ private final class CompanionPanel: NSPanel {
 
 @MainActor
 final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let desk = Desk()
+    let desk = Desk()
     private lazy var selectionService = SelectionService { [weak self] selection in
         guard let self else { return }
         self.desk.receive(selection)
@@ -72,9 +72,9 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.desk.surface = .live
                 self.present(focus:false)
             }.store(in:&subscriptions)
-        desk.$client.removeDuplicates().receive(on:RunLoop.main).sink { [weak self] client in
-            guard let self, client != nil, !self.panel.isVisible else { return }
-            self.desk.surface = .live
+        desk.$callPrompt.removeDuplicates().receive(on:RunLoop.main).sink { [weak self] source in
+            guard let self, let source, source == self.desk.callPrompt else { return }
+            if !self.panel.isVisible { self.desk.surface = .live }
             self.present(focus:false)
         }.store(in:&subscriptions)
         desk.check.shortcutAvailable = selectionService.register()
@@ -94,7 +94,7 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
         icon?.isTemplate = true
         item.button?.image = icon
         item.button?.imagePosition = .imageLeading
-        item.button?.title = active ? " Listening" : desk.client != nil ? " Call" : ""
+        item.button?.title = active ? " Listening" : desk.callPrompt != nil || desk.client != nil ? " Call" : ""
         item.button?.toolTip = active ? "Counterexample is listening. Right-click to stop." :
             desk.paused ? "Counterexample · Detection paused" : "Counterexample · Click to open"
     }
@@ -108,6 +108,7 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
             add("Live",#selector(openLive))
             add("Check text",#selector(openCheck))
             add("Memory",#selector(openMemory))
+            add("AI settings…",#selector(openSettings))
             if desk.audio.status != nil { add("Stop listening",#selector(stop)) }
             add(desk.paused ? "Resume call detection" : "Pause call detection",#selector(pause))
             menu.addItem(.separator())
@@ -119,6 +120,7 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { openPanel() }
     }
 
+    @objc private func openSettings() { openPanel(); desk.showingSettings = true }
     @objc private func openLive() { desk.surface = .live; openPanel() }
     @objc private func openCheck() { desk.surface = .check; openPanel() }
     @objc private func openMemory() { desk.surface = .memory; openPanel() }
@@ -159,6 +161,7 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         selectionService.unregister()
         monitor?.cancel()
+        desk.stopAgenda()
         desk.cancelLookups()
         desk.audio.stop()
     }
@@ -169,6 +172,8 @@ extension Desk {
         paused.toggle()
         detector = .init()
         if paused {
+            stopAgenda()
+            callPrompt = nil
             if client != nil { finishCall() }
             else { cancelLookups() }
         }

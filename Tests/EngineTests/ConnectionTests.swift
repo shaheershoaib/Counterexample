@@ -2,6 +2,27 @@ import XCTest
 @testable import Engine
 
 final class ConnectionTests: XCTestCase {
+    private let event = ["summary":"Northstar review","start":"2026-12-10T18:00:00Z","end":"2026-12-10T19:00:00Z"]
+
+    func testCalendarNotesAndTitleCannotCarryJoinSecrets() throws {
+        let zoom = "https://us02web.zoom.us/j/123456789?pwd=fictional"
+        let row = event.merging(["summary":"Review " + zoom,
+                                 "description":"Agenda\nJoin \(zoom)\nPasscode: 01234"]) { $1 }
+        let result = try XCTUnwrap(ConnectedSources.events([row]).first)
+        XCTAssertEqual(result.title,"Review")
+        XCTAssertTrue(result.notes.contains("Agenda"))
+        XCTAssertFalse(result.notes.contains("fictional"))
+        XCTAssertFalse(result.notes.contains("01234"))
+        XCTAssertFalse(MeetingContext.agenda(result).contains("zoom.us"))
+    }
+
+    func testPrivateAndNonMeetingEventsExcluded() {
+        for exclusion in [["visibility":"private"],["visibility":"confidential"],["summary":"Private event"],
+                          ["event_type":"workingLocation"],["event_type":"outOfOffice"],["start_date":"2026-12-10"]] {
+            XCTAssertTrue(ConnectedSources.events([event.merging(exclusion){$1}]).isEmpty)
+        }
+    }
+
     func testCalendarFiltersAndConflicts() throws {
         let start = "2026-12-10T18:00:00Z", end = "2026-12-10T19:00:00Z"
         let base = ["summary":"Northstar review","start":start,"end":end]
@@ -11,6 +32,40 @@ final class ConnectionTests: XCTestCase {
         let result = ConnectedSources.events(events)
         XCTAssertEqual(result.count, 2)
         XCTAssertEqual(Appointment.current(result, at: try XCTUnwrap(ISO8601DateFormatter().date(from:start))).count,1)
+    }
+
+    func testValidatedMeetingLinksFromCalendarFields() throws {
+        let meet = "https://meet.google.com/abc-defg-hij"
+        let zoom = "https://us02web.zoom.us/j/123456789?pwd=abc123"
+        for link in [meet,zoom,"https://teams.microsoft.com/l/meetup-join/19%3ameeting_example%40thread.v2/0?context=abc",
+                     "https://teams.microsoft.com/meet/123456789?p=value","https://app.slack.com/huddle/T12345/C98765",
+                     "https://north.webex.com/meet/northstar","https://north.webex.com/north/j.php?MTID=m0123abc"] {
+            let row = event.merging(["description":"Join <\(link)>"]) { $1 }
+            XCTAssertEqual(ConnectedSources.events([row]).first?.joinURL?.absoluteString,link)
+        }
+        let row = event.merging(["hangout_link":meet,"location":zoom]) { $1 }
+        XCTAssertEqual(ConnectedSources.events([row]).first?.joinURL?.absoluteString,meet)
+        XCTAssertEqual(ConnectedSources.events([event.merging(["location":zoom]){$1}]).first?.joinURL?.absoluteString,zoom)
+        for link in ["http://zoom.us/j/123456789","https://zoom.us.evil.invalid/j/123456789","https://evil@zoom.us/j/123456789",
+                     "https://evilzoom.us/j/123456789","https://meet.google.com/redirect","https://zoom.us:8443/j/123456789",
+                     "https://zoom.us/j/123456789/../redirect","https://teams.microsoft.com/l/meetup-join/../evil",
+                     "https://app.slack.com/client/T123/C456","https://webex.com/j.php?next=https://wrong.invalid",
+                     "https://evil.invalid/?url=https://meet.google.com/abc-defg-hij","file:///tmp/meeting"] {
+            let row = event.merging(["description":link]) { $1 }
+            XCTAssertNil(ConnectedSources.events([row]).first?.joinURL)
+        }
+    }
+
+    func testScheduleHasIndependentDayWindowAndPrefersJoinableDuplicate() throws {
+        let a = try XCTUnwrap(ConnectedSources.events([event]).first)
+        let now = a.start
+        let next = Appointment(title:"Next",start:now+200,end:now+250)
+        let joinable = Appointment(title:"Next",start:now+200,end:now+250,joinURL:URL(string:"https://meet.google.com/abc-defg-hij"))
+        let all = [next,Appointment(title:"Past",start:now-50,end:now),a,joinable,
+                   Appointment(title:"Later",start:now+86400,end:now+87000),
+                   Appointment(title:"Broken",start:now+100,end:now+50)]
+        XCTAssertEqual(Appointment.schedule(all,at:now),[a,joinable])
+        XCTAssertEqual(Appointment.current(all,at:now),[a])
     }
 
     func testScopedSlackAndGitHub() {
@@ -58,7 +113,7 @@ final class ConnectionTests: XCTestCase {
 
     func testConnectionWhenRequested() throws {
         guard ProcessInfo.processInfo.environment["CHECK_CONNECTIONS"] == "1" else { return }
-        let results = try ConnectedSources.calendar(at: Date())
+        let results = try ConnectedSources.calendar(at: Date(),upcoming:true)
         print("Calendar read OK, \(results.count) event candidates.")
         if let key = ProcessInfo.processInfo.environment["CHECK_PROJECT"] {
             let catalog = ConnectedSources.catalog()

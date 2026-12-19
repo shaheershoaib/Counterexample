@@ -99,7 +99,7 @@ public struct Meeting {
             cue = nil
             return
         }
-        let hits = coach.rank(text,prior:[exchange.claim,exchange.question])
+        let hits = coach.rank(text,prior:[exchange.claim,exchange.question],prototype:exchange.kind == "Prototype estimate")
         cue = Cue(kind:"Follow-up",question:question,hits:hits,trigger:text)
     }
 
@@ -164,7 +164,7 @@ public struct Meeting {
     public mutating func reconsider() {
         if let exchange {
             if let cue, let text = exchange.reply {
-                let hits = coach.rank(text,prior:[exchange.claim,exchange.question])
+                let hits = coach.rank(text,prior:[exchange.claim,exchange.question],prototype:exchange.kind == "Prototype estimate")
                 self.cue = Cue(kind:cue.kind,question:cue.question,hits:hits,trigger:text)
             }
             return

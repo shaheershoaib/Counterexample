@@ -42,6 +42,24 @@ final class MeetingTests: XCTestCase {
         XCTAssertEqual(cue.hits.first?.source, "Mapping")
         XCTAssertTrue(cue.trigger.hasPrefix("Are we pulling"))
     }
+    func testPrototypeAdviceExplainsWhyTimeMightDifferInEverydayLanguage() throws {
+        var m = Meeting()
+        m.hear("The UI changes took four hours on our prototype so the real app should be that quick.")
+        let question = try XCTUnwrap(m.cue?.question)
+        XCTAssertFalse(question.contains("API"))
+        m.hear(question,speaker:.you)
+        m.hear("I did this on the prototype environment.")
+        let follow = try XCTUnwrap(m.cue)
+        let exchange = try XCTUnwrap(m.exchange)
+        XCTAssertTrue(exchange.explanation.contains("time") || exchange.explanation.contains("hours"))
+        XCTAssertFalse(follow.question.contains("endpoint"))
+        XCTAssertTrue(follow.question.contains("customer") || follow.question.contains("real"))
+        let awkward = Coach.Reply("A real API and CI could change the timing.",question:"What concrete test validates one changed field against the production save endpoint?")
+        XCTAssertFalse(Coach.canUse(awkward,for:exchange))
+        let vague = Coach.Reply("Only the prototype was changed.",question:"What part of the UI did you build that customers will see?")
+        XCTAssertFalse(Coach.canUse(vague,for:exchange))
+    }
+
     func testQuestionAndAnswerStayWithTheOriginalEstimate() throws {
         var m = Meeting()
         let claim = "The prototype UI took four hours so it should be that fast on real apps."
@@ -55,7 +73,7 @@ final class MeetingTests: XCTestCase {
         let follow = try XCTUnwrap(m.cue)
         XCTAssertEqual(follow.kind,"Follow-up")
         XCTAssertNotEqual(follow.question,initial.question)
-        XCTAssertTrue(follow.question.contains("production"))
+        XCTAssertTrue(follow.question.contains("real app"))
         m.hear(follow.question,speaker:.typed)
         m.hear("We tested the same real API, permissions and existing records in production and CI passed.")
         XCTAssertNil(m.cue)
@@ -68,7 +86,7 @@ final class MeetingTests: XCTestCase {
         m.hear("The prototype UI took four hours so real apps should be that fast.")
         m.asked(try XCTUnwrap(m.cue?.question))
         m.hear("We used the existing endpoint and the real API.")
-        XCTAssertTrue(m.cue?.question.contains("CI") == true)
+        XCTAssertTrue(m.cue?.question.contains("release checks") == true)
         XCTAssertFalse(m.cue?.question.contains("new or modified") == true)
         m.asked(try XCTUnwrap(m.cue?.question))
         m.hear("Permissions and existing records were tested in production and CI passed.")
@@ -86,7 +104,7 @@ final class MeetingTests: XCTestCase {
         m.asked(try XCTUnwrap(m.cue?.question))
         m.hear("We have not tested the real API, permissions or existing records.")
         XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
-        XCTAssertTrue(m.exchange?.explanation.contains("CI") == true)
+        XCTAssertTrue(m.exchange?.explanation.contains("testing") == true)
     }
 
     func testEvidenceNarrowsTheUnresolvedWork() throws {
@@ -94,7 +112,7 @@ final class MeetingTests: XCTestCase {
         m.hear("The prototype UI took four hours so real apps should be that fast.")
         m.asked(try XCTUnwrap(m.cue?.question))
         m.hear("We tested the real API, permissions and existing records in production.")
-        XCTAssertTrue(try XCTUnwrap(m.cue?.question).contains("CI"))
+        XCTAssertTrue(try XCTUnwrap(m.cue?.question).contains("checks before release"))
         m.hear("CI failed on this branch.")
         XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
         m.hear("CI passed after we fixed the test.")
@@ -109,7 +127,7 @@ final class MeetingTests: XCTestCase {
         m.hear("We didn't test the real API.")
         m.hear("Permissions and existing records were tested and CI passed.")
         XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
-        XCTAssertTrue(m.cue?.question.contains("endpoint") == true || m.exchange?.explanation.contains("endpoint") == true)
+        XCTAssertTrue(m.exchange?.explanation.contains("what it saves") == true)
     }
 
     func testSameTopicAnswerKeepsTheClaim() throws {
@@ -172,7 +190,7 @@ final class MeetingTests: XCTestCase {
         m.asked(try XCTUnwrap(m.cue?.question))
         m.hear("We tested the real API, permissions and existing records. The tests passed but CI is still running.")
         XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
-        XCTAssertTrue(try XCTUnwrap(m.cue?.question).contains("CI"))
+        XCTAssertTrue(try XCTUnwrap(m.cue?.question).contains("checks before release"))
         XCTAssertFalse(Coach.canUse(Coach.Reply("Looks good.",resolved:true),for:try XCTUnwrap(m.exchange)))
         m.hear("Permissions failed on one account.")
         m.hear("CI passed.")

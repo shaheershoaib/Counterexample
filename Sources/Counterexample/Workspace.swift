@@ -18,7 +18,9 @@ private struct FloatWindow: NSViewRepresentable {
 
 struct Workspace: View {
     @ObservedObject var desk: Desk
+    @State private var showingAgenda = false
     @State private var confirmReset = false
+    @State private var confirmSwitch = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var ink: Color {
@@ -36,7 +38,22 @@ struct Workspace: View {
         VStack(spacing:0) {
             header
             Divider()
-            if desk.surface != .live && (audio.status != nil || desk.client != nil) {
+            if let call = desk.callPrompt, audio.status == nil {
+                HStack(spacing:10) {
+                    Image(systemName:"phone.fill").foregroundStyle(ink)
+                    VStack(alignment:.leading,spacing:2) {
+                        Text(call + " call detected").font(.headline)
+                        Text(desk.manual && desk.client == nil ? "Close the typed meeting and switch?" : "Audio is off").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(desk.manual && desk.client == nil ? "Keep typing" : "Dismiss") { desk.dismissPrompt() }
+                    Button(desk.client == nil ? "Switch to live…" : "Listen…") {
+                        if desk.client == nil { confirmSwitch = true }
+                        else { desk.openDetectedCall() }
+                    }.buttonStyle(.borderedProminent)
+                }.padding(.horizontal,18).padding(.vertical,12).background(ink.opacity(0.08))
+                Divider()
+            } else if desk.surface != .live && (audio.status != nil || desk.client != nil) {
                 HStack {
                     Label(audio.status != nil ? "Listening · \(audio.status ?? "")" : "Call detected",systemImage:"waveform")
                     Spacer()
@@ -47,7 +64,7 @@ struct Workspace: View {
             }
             switch desk.surface {
             case .live: live
-            case .check: CheckView(desk:desk,check:desk.check)
+            case .check: CheckView(desk:desk,check:desk.check,models:desk.models,run:desk.models.checkRun)
             case .memory: HistoryView(desk:desk)
             }
         }
@@ -55,7 +72,14 @@ struct Workspace: View {
         .frame(width:desk.surface == .memory ? 790 : desk.surface == .check ? 494 : 464)
         .background(FloatWindow(pin:desk.pinned))
         .tint(ink)
+        .sheet(isPresented:$desk.showingSettings) { AdvisorSettings(desk:desk,settings:desk.models) }
         .sheet(item:$desk.modal) { kind in EntrySheet(desk:desk,kind:kind) }
+        .confirmationDialog("Switch to the detected call?",isPresented:$confirmSwitch,titleVisibility:.visible) {
+            Button("End current session and switch",role:.destructive) { desk.openDetectedCall() }
+            Button("Keep current session",role:.cancel) { desk.dismissPrompt() }
+        } message: {
+            Text("Saved meetings stay in Memory. Unsaved text and drafts will be cleared. You can choose whether to listen next.")
+        }
         .confirmationDialog("End this meeting?",isPresented:$confirmReset,titleVisibility:.visible) {
             Button("End meeting",role:.destructive) { desk.reset() }
             Button("Cancel",role:.cancel) {}
@@ -81,6 +105,14 @@ struct Workspace: View {
             }
             Spacer(minLength:2)
             if !desk.note.isEmpty { Text(desk.note).font(.caption).foregroundStyle(ink).lineLimit(1) }
+            Button { showingAgenda.toggle() } label: {
+                Image(systemName:"calendar")
+            }.buttonStyle(.borderless).help("Upcoming meetings").accessibilityLabel("Upcoming meetings")
+                .popover(isPresented:$showingAgenda) { Upcoming(desk:desk).padding(18).frame(width:420) }
+            Button { desk.showingSettings = true } label: {
+                Image(systemName:"gearshape")
+            }.buttonStyle(.borderless).help("AI settings").accessibilityLabel("AI settings")
+                .keyboardShortcut(",",modifiers:.command)
             Button { desk.pinned.toggle() } label: {
                 Image(systemName:desk.pinned ? "pin.fill" : "pin").foregroundStyle(desk.pinned ? ink : .secondary)
             }.buttonStyle(.borderless).help(desk.pinned ? "Unpin window" : "Keep on top")
@@ -133,6 +165,10 @@ struct Workspace: View {
                     Button("Check calendar") { desk.checkCalendar() }.disabled(desk.checking)
                     if desk.checking { ProgressView().controlSize(.small) }
                 }
+                if !desk.paused {
+                    Divider()
+                    Upcoming(desk:desk)
+                }
                 if !desk.feedback.isEmpty { Text(desk.feedback).font(.callout).foregroundStyle(.secondary) }
                 if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
                 if let problem = audio.problem { Text(problem).foregroundStyle(.red) }
@@ -154,7 +190,7 @@ struct Workspace: View {
                 MeetingBar(desk:desk,ink:ink)
                 Divider()
             }
-            Focus(desk:desk,audio:audio,ink:ink)
+            Focus(desk:desk,audio:audio,run:desk.models.live,ink:ink)
             Divider()
             if desk.expanded { Details(desk:desk); Divider() }
             Controls(desk:desk,audio:audio,confirmReset:$confirmReset)
@@ -223,21 +259,79 @@ private struct MeetingBar: View {
     }
 }
 
+private struct Upcoming: View {
+    @ObservedObject var desk: Desk
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack {
+                Text("Next 24 hours").font(.headline)
+                Spacer()
+                if desk.loadingAgenda { ProgressView().controlSize(.small) }
+                Button { desk.refreshAgenda() } label: { Image(systemName:"arrow.clockwise") }
+                    .buttonStyle(.borderless).accessibilityLabel("Refresh meetings")
+                    .disabled(desk.loadingAgenda || desk.paused)
+            }
+            if desk.paused || !desk.agendaStatus.isEmpty {
+                Text(desk.paused ? "Resume detection to see your meetings." : desk.agendaStatus)
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !desk.agenda.isEmpty {
+                ScrollView {
+                    VStack(spacing:6) {
+                        ForEach(desk.agenda.indices,id:\.self) { index in
+                            let event = desk.agenda[index]
+                            HStack {
+                                VStack(alignment:.leading,spacing:2) {
+                                    Text(event.title).lineLimit(1).help(event.title)
+                                    Text((event.start <= Date() ? "Now" : Calendar.current.isDateInToday(event.start) ? "Today" : "Tomorrow") + " · " + event.start.formatted(date:.omitted,time:.shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if let host = event.joinURL?.host {
+                                    Button("Join") { desk.join(event) }.help("Open " + host)
+                                        .accessibilityHint("Opens " + host)
+                                }
+                            }.frame(height:38)
+                        }
+                    }
+                }.frame(height:CGFloat(min(3,desk.agenda.count) * 44 - 6))
+            }
+        }
+    }
+}
+
 private struct Focus: View {
     @ObservedObject var desk: Desk
     @ObservedObject var audio: Listening
+    @ObservedObject var run: ReviewRun
     let ink: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let cue = desk.meeting.cue {
+            AdvisorStatus(run:run,settings:desk.models)
+            if !run.answer.isEmpty {
+                Text(verbatim:run.recommendation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                if let question = run.question {
+                    Text(verbatim:question).font(.system(size:22,weight:.medium,design:.serif))
+                        .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                }
+                HStack {
+                    if let question = run.question {
+                        Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
+                        if desk.meeting.cue != nil { Button("Asked") { desk.asked() } }
+                    }
+                    Spacer()
+                    Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
+                }
+            } else if let cue = desk.meeting.cue {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: "waveform").foregroundStyle(ink)
                     Text((desk.meeting.cueTurn.map { $0.label(desk.meeting.names) + " · " } ?? "") + cue.trigger).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                         .help(cue.trigger).textSelection(.enabled)
                 }.font(.callout)
-                if let exchange = desk.meeting.exchange {
-                    Text(exchange.explanation).font(.callout).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                if let explanation = desk.meeting.exchange?.explanation ?? cue.rationale {
+                    Text(explanation).font(.callout).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 }
                 Text(desk.wording)
                     .font(.system(size: 22, weight: .medium, design: .serif))

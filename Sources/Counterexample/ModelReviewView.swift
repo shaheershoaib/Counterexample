@@ -5,7 +5,7 @@ import Engine
 final class ReviewSettings: ObservableObject {
     private let defaults: UserDefaults?
     @Published var search: ReviewSearch.Mode {
-        didSet { defaults?.set(search.rawValue,forKey:"reviewSearchMode") }
+        didSet { defaults?.set(search.rawValue,forKey:"reviewSearchMode"); revoke() }
     }
 
     init(defaults: UserDefaults? = nil) {
@@ -13,7 +13,21 @@ final class ReviewSettings: ObservableObject {
         search = defaults?.string(forKey:"reviewSearchMode").flatMap(ReviewSearch.Mode.init(rawValue:)) ?? .automatic
     }
 
-    @Published var provider = ModelReview.Provider.apple
+    @Published var provider = ModelReview.Provider.apple { didSet { revoke() } }
+    let live = ReviewRun()
+    let checkRun = ReviewRun()
+    @Published var liveEnabled = false { didSet { if !liveEnabled { live.cancel() } } }
+    @Published var checkEnabled = false { didSet { authorization = UUID(); if !checkEnabled { checkRun.cancel() } } }
+    private(set) var authorization = UUID()
+    var canAdvise: Bool {
+        provider != .apple && !key.isEmpty && !model.isEmpty && search != .preview
+    }
+
+    private func revoke() {
+        liveEnabled = false
+        checkEnabled = false
+    }
+
     @Published private var models: [ModelReview.Provider:String] = [.openAI:"gpt-5.4-mini",.anthropic:"claude-sonnet-4-6"]
     @Published private var keys: [ModelReview.Provider:String] = [:]
     func containsKey(in preview: String) -> Bool {
@@ -25,11 +39,11 @@ final class ReviewSettings: ObservableObject {
 
     var model: String {
         get { models[provider] ?? "" }
-        set { models[provider] = newValue }
+        set { models[provider] = newValue; revoke() }
     }
     var key: String {
         get { keys[provider] ?? "" }
-        set { keys[provider] = newValue }
+        set { keys[provider] = newValue; revoke() }
     }
 }
 
@@ -62,12 +76,42 @@ final class ReviewRun: ObservableObject {
         requests = []
     }
 
+    var question: String? {
+        guard let last = answer.split(separator:"\n").last else { return nil }
+        return OnDevice.clean(String(last))
+    }
+
+    var recommendation: String {
+        guard question != nil else { return answer }
+        return answer.split(separator:"\n").dropLast().joined(separator:" ")
+    }
+
+    func advise(_ settings: ReviewSettings, preview: String, material: ReviewMaterial) {
+        cancel()
+        guard settings.canAdvise, material.valid() else { return }
+        guard MeetingContext.excerpt(preview) == preview,
+              !preview.contains(#/(?i)sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|authorization|[\w.+-]+@[\w.-]+/#) else {
+            error = "Potentially sensitive text. Use Review with AI to edit it first."
+            return
+        }
+        let search = settings.search == .automatic && !material.documents.isEmpty
+        let instructions = """
+        Give your judgment first. Use only the evidence given or request a permitted search when relevant.
+        After any search, write one plain paragraph under 55 words explaining the consequence for the decision.
+        Only if necessary, add one short, speakable question on a separate final line. No headings, labels,
+        markdown or jargon. A service name alone never implies retries, duplicate work or a connection.
+        Do not ask for a test plan. When the answer is sufficient, explain why and stop.
+        """
+        start(settings,preview:(search ? ReviewSearch.offer : "") + instructions + "\n\n" + preview,
+              material:material,automatic:true)
+    }
+
     func approve(_ settings: ReviewSettings, material: ReviewMaterial) {
         guard let draft, requests.count == 1 else { return }
         start(settings,preview:draft,material:material)
     }
 
-    func start(_ settings: ReviewSettings, preview: String, material: ReviewMaterial = ReviewMaterial(), edited: Bool = false) {
+    func start(_ settings: ReviewSettings, preview: String, material: ReviewMaterial = ReviewMaterial(), edited: Bool = false, automatic: Bool = false) {
         guard !busy, material.valid() else { return }
         let final = draft != nil
         if final && draftIsCurrent?() != true { cancel(); return }
@@ -88,6 +132,7 @@ final class ReviewRun: ObservableObject {
                       settings.key == key, settings.search == mode else { throw CancellationError() }
             }
             do {
+                if automatic { try await Task.sleep(for:.milliseconds(200)) }
                 try check()
                 if provider != .apple { requests.append(preview) }
                 draft = nil
@@ -119,6 +164,14 @@ final class ReviewRun: ObservableObject {
                     try check()
                     guard try ReviewSearch.query(result) == nil else { throw ModelReview.Failure.invalid }
                 }
+                if automatic {
+                    let lines = result.split(separator:"\n")
+                    guard !settings.containsKey(in:result), MeetingContext.excerpt(result) == result,
+                          result.count <= 650, !lines.isEmpty, lines.count <= 2,
+                          !lines.dropLast().contains(where:{ $0.contains("?") }),
+                          !result.contains("?") || (lines.count == 2 && OnDevice.clean(String(lines[1])) != nil && Coach.natural(String(lines[1])))
+                    else { throw ModelReview.Failure.invalid }
+                }
                 answer = result
             } catch is CancellationError {
                 if !Task.isCancelled { cancel() }
@@ -126,6 +179,92 @@ final class ReviewRun: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self.error = (error as? ModelReview.Failure)?.localizedDescription ?? "Review interrupted."
             }
+        }
+    }
+}
+
+struct AdvisorSettings: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var settings: ReviewSettings
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            HStack {
+                Text("AI settings").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Picker("Model provider",selection:$settings.provider) {
+                ForEach(ModelReview.Provider.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            if settings.provider == .apple {
+                Label(OnDevice.ready ? "Apple Intelligence is available" : "Apple Intelligence is unavailable",systemImage:"laptopcomputer")
+                Text("Quick checks run locally. When available, Apple Intelligence considers replies and offers a second opinion on this Mac.")
+                Text("Choose OpenAI or Claude to enter an API key and decide when to share context.").foregroundStyle(.secondary)
+            } else {
+                Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
+                    GridRow {
+                        Text("Model ID")
+                        TextField("Model ID",text:$settings.model).accessibilityLabel("Model ID")
+                    }
+                    GridRow {
+                        Text("API key")
+                        HStack {
+                            SecureField("Provider API key",text:$settings.key)
+                            Button("Forget key") { settings.key = "" }.disabled(settings.key.isEmpty)
+                        }
+                    }
+                    GridRow {
+                        Text("Search sources")
+                        Picker("Search sources",selection:$settings.search) {
+                            ForEach(ReviewSearch.Mode.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                        }.labelsHidden()
+                    }
+                }
+                Text((settings.provider == .openAI ? "Use an OpenAI Responses API model." : "Use a Claude Messages API model.") + " Keys stay in memory until forgotten or quit. API charges may apply.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Divider()
+                Text("Send to " + settings.provider.rawValue).font(.headline)
+                if settings.search == .preview {
+                    Text("Use Review with AI to check each request before sending.")
+                } else {
+                    Toggle("New claims and replies in this meeting",isOn:$settings.liveEnabled)
+                        .disabled(!settings.canAdvise || desk.idle || desk.example || desk.replaying || desk.ended)
+                    Toggle("When I click Investigate in Check",isOn:$settings.checkEnabled)
+                        .disabled(!settings.canAdvise)
+                    Text("Shares the claim, recent context and related excerpts. " + (settings.search == .automatic ? "One read-only search can send additional matching lines in a second request." : "No additional searches.") + " Selected text stays local until you click Investigate.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if desk.idle { Text("Start a meeting to enable Live advice.").font(.callout) }
+                }
+            }
+        }.fixedSize(horizontal:false,vertical:true).padding(20).frame(width:448)
+    }
+}
+
+struct AdvisorStatus: View {
+    @ObservedObject var run: ReviewRun
+    @ObservedObject var settings: ReviewSettings
+    @State private var showingRequests = false
+
+    var body: some View {
+        if run.busy || !run.error.isEmpty || !run.answer.isEmpty {
+            VStack(alignment:.leading,spacing:6) {
+                HStack {
+                    if run.busy { ProgressView().controlSize(.small) }
+                    Text(settings.provider.rawValue + (run.busy ? " is reviewing…" : " · " + settings.model)).lineLimit(1)
+                    Spacer()
+                    if !run.requests.isEmpty {
+                        Button("View requests") { showingRequests = true }.popover(isPresented:$showingRequests) {
+                            ScrollView {
+                                Text(verbatim:run.requests.joined(separator:"\n\n-----\n\n")).textSelection(.enabled)
+                            }.padding().frame(width:390,height:320)
+                        }
+                    }
+                    Button(run.busy ? "Cancel" : "Show local") { run.cancel() }
+                }.buttonStyle(.borderless)
+                if !run.error.isEmpty { Text(run.error).foregroundStyle(.red) }
+            }.font(.callout).fixedSize(horizontal:false,vertical:true)
         }
     }
 }

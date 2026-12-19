@@ -29,8 +29,9 @@ final class OnDeviceTests: XCTestCase {
         let start = Date()
         let review = try await OnDevice.evaluate(exchange)
         if let review, Coach.canUse(review,for:exchange) { meeting.apply(review,to:exchange.id) }
-        print("Synthetic reply in", -start.timeIntervalSinceNow,"s",review?.reason ?? "using quick assessment",review?.question ?? "none")
-        XCTAssertTrue(meeting.exchange?.explanation.lowercased().contains("ci") == true)
+        print("Synthetic reply in", -start.timeIntervalSinceNow,"s",meeting.exchange?.explanation ?? "",meeting.cue?.question ?? "none")
+        XCTAssertFalse(try XCTUnwrap(meeting.exchange).explanation.isEmpty)
+        XCTAssertTrue(Coach.natural(try XCTUnwrap(meeting.cue?.question)))
         XCTAssertFalse(try XCTUnwrap(meeting.exchange).resolved)
         XCTAssertNotNil(meeting.cue)
     }

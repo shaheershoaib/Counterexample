@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 final class Desk: ObservableObject {
     let check = Investigation()
     let models = ReviewSettings(defaults:.standard)
+    @Published var showingSettings = false
+    private var lastAdviceTurn: UUID?
 
     func investigateCue() {
         if let exchange = meeting.exchange {
@@ -77,7 +79,21 @@ final class Desk: ObservableObject {
     @Published var example = false
     @Published var paused = false
     @Published var client: String?
+    @Published var callPrompt: String?
     @Published var appointment: Appointment?
+    @Published var agenda: [Appointment] = []
+    @Published var agendaStatus = ""
+    @Published var loadingAgenda = false
+    var agendaTask: Task<Void,Never>?
+    var agendaRefresh = Date.distantPast
+    var readAgenda: (Date) async -> [Appointment]? = { date in
+        await Task.detached(priority:.utility) {
+            if let remote = try? ConnectedSources.calendar(at:date,upcoming:true) { return remote }
+            guard MeetingMonitor.calendarAllowed else { return nil }
+            return MeetingMonitor.localEvents(at:date,upcoming:true)
+        }.value
+    }
+    var openMeeting: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     @Published var choices: [Appointment] = []
     @Published var projects: [String] = []
     @Published var project: String?
@@ -126,11 +142,13 @@ final class Desk: ObservableObject {
         case evidence = "Evidence", transcript = "Transcript", saved = "Saved"
     }
     var wording: String {
+        if let question = models.live.question { return question }
         if showAlternative, let alternative { return alternative }
         return meeting.cue?.question ?? ""
     }
 
     func reset(sample: Bool = false, switching: Bool = false) {
+        models.liveEnabled = false
         audio.stop()
         current = Conversation()
         manual = false
@@ -138,6 +156,7 @@ final class Desk: ObservableObject {
         recallEnabled = false
         retaining = true
         if !switching { detector.ignoreCurrent() }
+        callPrompt = nil
         cancelLookups()
         client = nil
         appointment = nil
@@ -219,6 +238,7 @@ final class Desk: ObservableObject {
         guard exchange.reply != nil, !exchange.resolved else { return }
         let evidence = meeting.cue?.hits.map(\.text) ?? []
         if let cue = meeting.cue { capture(cue) }
+        if models.live.busy { return }
         let review = evaluateReply
         refining = true
         generation = Task { [weak self] in
@@ -243,6 +263,15 @@ final class Desk: ObservableObject {
 
     func refresh() {
         generation?.cancel()
+        let advisor = models.live
+        advisor.cancel()
+        if models.liveEnabled, models.canAdvise, !example, !replaying, !ended,
+           meeting.exchange?.resolved != true,
+           let turn = meeting.cueTurn ?? (meeting.exchange?.reply == nil ? nil : meeting.turns.last),
+           turn.id != lastAdviceTurn {
+            lastAdviceTurn = turn.id
+            advisor.advise(models,preview:livePreview,material:liveMaterial)
+        }
         showAlternative = false
         alternative = nil
         modelStatus = ""
@@ -253,6 +282,7 @@ final class Desk: ObservableObject {
         }
         guard let cue = meeting.cue else { return }
         capture(cue)
+        if advisor.busy { return }
         let speaker = meeting.cueTurn?.label(meeting.names) ?? "Others"
         guard OnDevice.ready else {
             modelStatus = "Local rules only. Apple Intelligence is unavailable."
@@ -278,6 +308,7 @@ final class Desk: ObservableObject {
     }
 
     func begin() {
+        callPrompt = nil
         if example || ended || meeting.replayPosition > 0 { reset() }
         modal = nil
         routeAudio(input)
@@ -494,6 +525,7 @@ final class Desk: ObservableObject {
     }
 
     func clearSources(keepManual: Bool = false) {
+        models.live.cancel()
         cancelLookups()
         if !keepManual {
             importer?.cancel()

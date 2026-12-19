@@ -11,14 +11,14 @@ final class DeploymentDiscoveryTests: XCTestCase {
         .init(provider:.vercel,name:"side-site",team:"personal",hasDeployment:true)
     ],coverage:["Railway · 1 project","Vercel · 2 projects"])
 
-    func testUnnamedMoveFindsRealDependenciesAndSeparatesOtherSites() throws {
+    func testUnnamedMoveFindsStorageCandidatesAndSeparatesOtherSites() throws {
         let query = try XCTUnwrap(DeploymentDiscovery(input,projects:[]))
         XCTAssertEqual(query.providers,[.railway,.vercel])
         let report = query.report(inventory)
         XCTAssertEqual(report.matches.map(\.name),["birch-rest","birch-rest","birch-spa"])
         XCTAssertEqual(report.other.map(\.name),["side-site"])
-        XCTAssertTrue(report.question.contains("Postgres"))
-        XCTAssertTrue(report.question.contains("pg-loader"))
+        XCTAssertTrue(report.assessment.reason.contains("Postgres"))
+        XCTAssertTrue(report.matches[0].detail.contains("pg-loader"))
         XCTAssertTrue(report.question.contains("Cloudflare"))
         XCTAssertTrue(report.notes.joined().contains("sandbox"))
         XCTAssertTrue(report.notes.joined().contains("volume"))
@@ -31,12 +31,30 @@ final class DeploymentDiscoveryTests: XCTestCase {
             print("Migration intervention",report.question)
             XCTAssertFalse(report.question.contains("stay on Railway"))
             XCTAssertFalse(report.question.hasPrefix("Should "))
-            XCTAssertTrue(report.question.contains("Railway blocked"))
-            XCTAssertTrue(report.question.contains("Postgres"))
-            XCTAssertTrue(report.question.contains("pg-loader"))
-            XCTAssertTrue(report.question.contains("Cloudflare"))
+            XCTAssertEqual(report.question,"With Railway blocked in a test, can we save a change on Cloudflare and see it when we reopen the app?")
+            XCTAssertTrue(report.assessment.reason.contains("Postgres"))
+            XCTAssertTrue(report.assessment.reason.contains("paying for Railway"))
+            XCTAssertEqual(report.alternatives.map(\.risk),[.rollback])
+            let advice = ([report.assessment] + report.alternatives).flatMap { [$0.reason,$0.question] } + report.notes
+            XCTAssertFalse(advice.joined().contains("pg-loader"))
             XCTAssertEqual(report.question.filter { $0 == "?" }.count,1)
         }
+    }
+
+    func testServiceLabelsAloneDoNotEstablishAJobOrAWritePath() throws {
+        let query = try XCTUnwrap(DeploymentDiscovery(input,projects:[]))
+        var limited = inventory
+        for label in ["pg-loader","billing-worker","order-queue","nightly-cron","backup-job","scheduler"] {
+            limited.rows[0].services = [.init(name:label,status:"SUCCESS")]
+            let report = query.report(limited)
+            XCTAssertTrue(report.matches[0].detail.contains(label))
+            XCTAssertEqual(report.assessment.verdict,.accept,label)
+            XCTAssertEqual(report.question,"",label)
+            XCTAssertTrue(report.alternatives.isEmpty)
+            XCTAssertFalse(report.notes.joined().contains(label))
+        }
+        limited.coverage = ["Railway unavailable"]
+        XCTAssertEqual(query.report(limited).assessment.verdict,.unknown)
     }
 
     func testNoEvidenceAndNoMaterialObjectionDoNotForceAQuestion() throws {
@@ -76,11 +94,13 @@ final class DeploymentDiscoveryTests: XCTestCase {
         let proof = "We tested with Railway blocked, rollback preserved writes"
         let losses = ["4 writes","1 write","four writes","4 new writes","the latest updates"]
         let failures = losses.map { proof + " with no duplicates. But we lost " + $0 + "." }
-        for line in [proof,proof + " but workers are non-idempotent."] + failures {
+        for line in ["We tested with Railway blocked.",proof + " but workers are non-idempotent."] + failures {
             let result = report.judged(choice:"PASS",quote:line,claim:input + " " + line)
             XCTAssertEqual(result.verdict,.challenge,line)
         }
-        XCTAssertEqual(report.judged(choice:"PASS",quote:proof,claim:input + " " + proof).risk,.retry)
+        let covered = report.judged(choice:"PASS",quote:proof,claim:input + " " + proof)
+        XCTAssertEqual(covered.verdict,.accept)
+        XCTAssertEqual(covered.question,"")
     }
 
     func testRetainedBackendIsNotPartOfTheMove() throws {
@@ -93,6 +113,17 @@ final class DeploymentDiscoveryTests: XCTestCase {
             // With only Railway named, its retained services give us no frontend evidence.
             XCTAssertEqual(report.assessment.verdict,proposal.contains("Vercel") ? .accept : .unknown)
             XCTAssertFalse(report.matches.contains { $0.source.hasPrefix("Railway") })
+        }
+    }
+
+    func testIntentionalDatabaseDependencyDoesNotPromptForIndependence() throws {
+        for plan in ["Keep Postgres on Railway.","The database stays on Railway."] {
+            let claim = "Move Birch from Railway to Cloudflare. " + plan
+            let report = try XCTUnwrap(DeploymentDiscovery(claim,projects:[])).report(inventory)
+            XCTAssertTrue(report.matches[0].detail.contains("Postgres"))
+            XCTAssertEqual(report.assessment.verdict,.accept)
+            XCTAssertEqual(report.question,"")
+            XCTAssertTrue(report.alternatives.isEmpty)
         }
     }
 
@@ -145,7 +176,7 @@ final class DeploymentDiscoveryTests: XCTestCase {
         let data = DeploymentInventory(rows:[.init(provider:.railway,name:"eager-tulip",team:"Lab",
             services:[.init(name:"birch-rest",status:"SUCCESS"),.init(name:"Redis",status:"SUCCESS")])])
         XCTAssertEqual(query.report(data).matches.first?.name,"eager-tulip")
-        XCTAssertTrue(query.report(data).question.contains("Redis"))
+        XCTAssertTrue(query.report(data).assessment.reason.contains("Redis"))
     }
 
     func testNoInventedDeploymentOrDestination() throws {

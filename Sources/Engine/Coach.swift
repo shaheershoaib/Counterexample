@@ -16,6 +16,11 @@ public struct Cue: Identifiable {
     public let hits: [Passage]
     public let trigger: String
 
+    public var rationale: String? {
+        guard kind == "Prototype estimate" else { return nil }
+        return "The timing covers what worked in the demo. Connecting real data, changing who can make edits or fixing a failed release check could add time."
+    }
+
     public var assumption: String {
         switch kind {
         case "Possible change": return "The earlier decision and the current plan refer to the same scope."
@@ -79,18 +84,20 @@ public struct Coach {
         }
     }
 
-    func rank(_ text: String, prior: [String]) -> [Passage] {
+    func rank(_ text: String, prior: [String], prototype: Bool = false) -> [Passage] {
         let keys = Self.tokens(text)
         let context = Self.tokens(prior.suffix(2).joined(separator: " ")).subtracting(keys)
         var scores: [(index: Int, score: Double)] = []
         for (i, set) in terms.enumerated() {
             let direct = keys.intersection(set)
             let background = context.intersection(set)
-            guard !direct.isEmpty || background.count >= 2 else { continue }
+            let sample = prototype && !set.isDisjoint(with:["fixture","mock","mocked","sample"]) &&
+                !set.isDisjoint(with:["form","screen","demo","prototype","edit","ui","mockup"])
+            guard sample || !direct.isEmpty || background.count >= 2 else { continue }
             func weight(_ term: String) -> Double {
                 1 + log(Double(items.count + 1) / Double((frequency[term] ?? 0) + 1))
             }
-            let score = direct.reduce(0) { $0 + weight($1) } + 0.30 * background.reduce(0) { $0 + weight($1) }
+            let score = (sample ? 1.5 : 0) + direct.reduce(0) { $0 + weight($1) } + 0.30 * background.reduce(0) { $0 + weight($1) }
             scores.append((i, score))
         }
         scores.sort { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
@@ -132,22 +139,24 @@ public struct Coach {
             if result.resolved {
                 return DeliveryEvidence(exchange).complete
             }
-            guard let question = result.question?.lowercased() else { return false }
-            // Preserve a narrower check when the answer has already established API reuse.
-            if let remaining = reply(to:exchange).question?.lowercased() {
-                func topics(_ text: String) -> Set<String> {
-                    let words = text.replacingOccurrences(of:"pipeline",with:"ci").split { !$0.isLetter }
-                    return Set(words.map(String.init)).intersection(["permissions","permission","ci","record"])
-                }
-                let pending = topics(remaining)
-                if !pending.isEmpty && pending.isDisjoint(with:topics(question)) { return false }
+            guard let question = result.question?.lowercased(), natural(question) else { return false }
+            let evidence = DeliveryEvidence(exchange)
+            if evidence.api {
+                // Do not let more fluent wording reopen work the speaker already covered.
+                let release = question.contains(#/\b(ci|release|ship|checks|tests|deploy|pipeline)\b/#)
+                let access = question.contains(#/\b(permissions?|access|allowed|users?|records?|customers?)\b/#)
+                return (!evidence.ci && release) || (!evidence.dataChecked && access)
             }
-            let reasoning = (result.reason + " " + question).lowercased()
-            guard ["endpoint","api","permission","ci ","pipeline","test","validation","save","field"].contains(where:question.contains),
-                  ["api","endpoint","backend"].contains(where:reasoning.contains),
-                  reasoning.range(of:#"\bci\b|pipeline"#,options:.regularExpression) != nil else { return false }
+            return question.contains(#/\b(already|save|submit|real data|existing|ship|release|deploy|store|permissions?)\b/#) &&
+                result.reason.lowercased().contains(#/\b(hours?|time|estimate|work|effort|longer|delay)\b/#)
         }
         return true
+    }
+
+    public static func natural(_ question: String) -> Bool {
+        let text = question.lowercased()
+        return question.split(whereSeparator:\.isWhitespace).count <= 24 &&
+            !["endpoint","concrete test","production save","validate one","save path","partly completed run","what prevents a duplicate","integration risk"].contains(where:text.contains)
     }
 
     static func uncertain(_ text: String) -> Bool {
@@ -205,18 +214,18 @@ public struct Coach {
                     return Reply("The team reports the production path and CI passed. That supports this estimate for the change tested.",resolved:true)
                 }
                 if evidence.dataChecked {
-                    return Reply("That covers the production data path. The estimate still depends on whether CI found any regressions.",
-                                 question:"Did the production app's CI pass for this change?")
+                    return Reply("That covers how the change works with real data. A failed release check could still mean more work.",
+                                 question:"Did the app pass its usual checks before release?")
                 }
                 if evidence.ci {
-                    return Reply("Reusing the API and passing CI reduces the risk. A real record might still fail validation.",
-                                 question:"Did the save work for an existing record with a normal user's permissions?")
+                    return Reply("The app can already do this and the release checks passed. Access may still vary by user.",
+                                 question:"Could someone with ordinary permissions make that change on an existing record?")
                 }
-                return Reply("Reusing the API makes the estimate more plausible. Validation, permissions and CI can still affect delivery.",
-                             question:"Has that change passed the production app's permission checks and CI?")
+                return Reply("That removes one source of extra work. We still need to know if the change worked for ordinary users and passed the release checks.",
+                             question:"Did you try it with a normal user account and run the usual release checks?")
             }
-            return Reply("The prototype shows how fast the UI changed. If a field needs a new endpoint, backend validation, permission checks and CI could add time.",
-                         question:"Can we trace one changed field through the production API to see if the existing endpoint can save it?")
+            return Reply("I'd use that time for the screen work. If the real app needs changes to what it saves or who can edit it, building and testing those changes adds time.",
+                         question:"Can the real app already do everything the new screen lets a customer do?")
         }
         if exchange.kind == "Hosting migration" {
             if !uncertain(lower) && lower.contains("tested") && preservedWrites(lower) {
@@ -244,10 +253,10 @@ public struct Coach {
         let moving = has("move ","moved ","moving ","migrat","switch ","transfer ","cutover","porting ")
         if prototype && estimate {
             kind = "Prototype estimate"
-            question = "Did those hours include the production API, permissions and CI checks, or just the prototype UI?"
+            question = "What could a customer actually do at the end of that time?"
         } else if moving && has("cloudflare","railway","vercel","hosting","frontend","backend","infrastructure","deployments") {
             kind = "Hosting migration"
-            question = "If we roll back after the new deployment accepts its first write, how do we keep that change?"
+            question = "What do we expect to save by moving, once we include the work to switch over?"
         } else if has("we agreed", "didn't we", "thought we", "previously", "last time", "out of scope") {
             kind = "Prior decision"
             question = "Which decision should we treat as current, and what changed since the last review?"
@@ -284,7 +293,10 @@ public struct Coach {
             kind = mode == .demo ? "Check behavior" : "Discovery"
             question = mode == .demo ? "Can you pick one example and show what you expected to happen instead?" : "Can we walk through a recent case where the usual process broke down?"
         } else { return nil }
-        let hits = rank(input, prior: prior)
+        let hits = rank(input,prior:prior,prototype:kind == "Prototype estimate")
+        if kind == "Prototype estimate", hits.contains(where:{ $0.text.contains(#/(?i)\b(fixtures?|mock(ed)?|sample records?)\b/#) }) {
+            return Cue(kind:kind,question:"In that time, could a customer save changes to real records or only work with sample records?",hits:hits,trigger:input)
+        }
         return Cue(kind: kind, question: question, hits: hits, trigger: input)
     }
 }

@@ -113,21 +113,25 @@ public enum ConnectedSources {
         let formatter = ISO8601DateFormatter()
         return items.compactMap { event in
             guard event["status"] as? String != "cancelled", event["my_response_status"] as? String != "declined",
-                  event["transparency"] as? String != "transparent", event["visibility"] as? String != "private",
-                  let name = event["summary"] as? String,
+                  event["transparency"] as? String != "transparent", event["start_date"] as? String == nil,
+                  !["private","confidential"].contains(event["visibility"] as? String ?? ""),
+                  (event["event_type"] as? String ?? "default") == "default",
+                  let name = event["summary"] as? String, Appointment.visibleTitle(name),
                   let start = formatter.date(from:event["start"] as? String ?? ""),
                   let end = formatter.date(from:event["end"] as? String ?? "") else { return nil }
-            return Appointment(title:name,start:start,end:end,notes:event["description"] as? String ?? "")
+            return Appointment(title:name,start:start,end:end,notes:event["description"] as? String ?? "",
+                               joinURL:(event["hangout_link"] as? String).flatMap { URL(string:$0) },
+                               location:event["location"] as? String ?? "")
         }
     }
 
-    public static func calendar(at date: Date) throws -> [Appointment] {
+    public static func calendar(at date: Date, upcoming: Bool = false) throws -> [Appointment] {
         let client = try Reader()
         defer { client.close() }
         let format = ISO8601DateFormatter()
         let data = try client.read(.calendar,["time_min":format.string(from:date.addingTimeInterval(-60)),
-                                               "time_max":format.string(from:date.addingTimeInterval(120)),
-                                               "max_results":20])
+                                               "time_max":format.string(from:date.addingTimeInterval(upcoming ? 86400 : 120)),
+                                               "max_results":upcoming ? 50 : 20])
         guard let list = data["events"] as? [[String:Any]] else { throw Reader.Failure.invalid }
         return events(list)
     }

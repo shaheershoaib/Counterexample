@@ -5,6 +5,8 @@ import ApplicationServices
 struct CheckView: View {
     @ObservedObject var desk: Desk
     @ObservedObject var check: Investigation
+    @ObservedObject var models: ReviewSettings
+    @ObservedObject var run: ReviewRun
     @State private var help = false
 
     var body: some View {
@@ -40,9 +42,12 @@ struct CheckView: View {
                 }.frame(maxWidth:210,alignment:.leading)
                 Spacer()
                 if !check.text.isEmpty || !check.notice.isEmpty { Button("Clear") { check.clear() } }
-                Button("Investigate") { check.analyze(check.text,desk:desk) }
+                Button("Investigate") { check.analyze(check.text,desk:desk,explicit:true) }
                     .keyboardShortcut(.return,modifiers:.command).buttonStyle(.borderedProminent)
                     .disabled(check.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+            if models.checkEnabled {
+                Label("Investigate shares this claim and context with " + models.provider.rawValue,systemImage:"network").font(.caption)
             }
             if !check.notice.isEmpty {
                 Text(check.notice).font(.callout).fixedSize(horizontal:false,vertical:true)
@@ -57,7 +62,14 @@ struct CheckView: View {
                                 Text(check.searching && !check.status.isEmpty ? check.status : check.searching ? "Looking for project evidence…" : "Thinking on this Mac…")
                             }.font(.callout).foregroundStyle(.secondary)
                         }
-                        if !check.searching && (check.assessment != nil || !check.question.isEmpty) {
+                        AdvisorStatus(run:run,settings:models)
+                        if !run.answer.isEmpty {
+                            Text(verbatim:run.recommendation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                            if let question = run.question {
+                                Text(verbatim:question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
+                                Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
+                            }
+                        } else if !check.searching && (check.assessment != nil || !check.question.isEmpty) {
                             HStack {
                                 Text(check.assessment?.verdict.rawValue ?? "Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                                 Spacer()
@@ -68,7 +80,7 @@ struct CheckView: View {
                                         .buttonStyle(.borderless).accessibilityLabel("Copy question")
                                 }
                             }
-                            if let reason = check.assessment?.reason, !reason.isEmpty {
+                            if let reason = check.assessment?.reason ?? check.cue?.rationale, !reason.isEmpty {
                                 Text(reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                             }
                             if !check.question.isEmpty {
@@ -106,8 +118,10 @@ struct CheckView: View {
                 }.buttonStyle(.borderless)
             }
         }
-        line("Assumption to test",check.assumption)
-        if let insight = check.insight { line("Possible exception",insight.exception) }
+        if run.answer.isEmpty {
+            line("Assumption to test",check.assumption)
+            if let insight = check.insight { line("Possible exception",insight.exception) }
+        }
         let hits = check.cue?.hits ?? []
         if !hits.isEmpty {
             Text("Related evidence").font(.headline)
@@ -127,7 +141,7 @@ struct CheckView: View {
             Text("Candidate projects (\(report.projectCount))").font(.headline)
             facts(report.matches)
         }
-        if !report.notes.isEmpty && check.assessment?.verdict != .accept {
+        if run.answer.isEmpty && !report.notes.isEmpty && check.assessment?.verdict != .accept {
             Divider()
             Text("What to verify").font(.headline)
             ForEach(report.notes,id:\.self) { note in Text(note).textSelection(.enabled) }

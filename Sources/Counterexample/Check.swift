@@ -62,6 +62,7 @@ final class Investigation: ObservableObject {
     var assumption: String { insight?.assumption ?? cue?.assumption ?? "" }
 
     private(set) var reviewID = UUID()
+    private weak var advisor: ReviewRun?
     private var reviewDocuments: [(String,String)] = []
     var material: ReviewMaterial {
         let id = reviewID, current = scope
@@ -86,6 +87,8 @@ final class Investigation: ObservableObject {
     }
 
     func resetResult() {
+        advisor?.cancel()
+        advisor = nil
         reviewID = UUID()
         reviewDocuments = []
         task?.cancel()
@@ -138,8 +141,15 @@ final class Investigation: ObservableObject {
         return String(scope.split(whereSeparator:{ $0 == ":" || $0 == "/" }).last ?? "")
     }
 
-    func analyze(_ input: String, desk: Desk) {
+    func analyze(_ input: String, desk: Desk, explicit: Bool = false) {
         resetResult()
+        let settings = desk.models
+        let grant = settings.authorization
+        if explicit && settings.canAdvise && settings.checkEnabled { advisor = settings.checkRun }
+        @MainActor func advise(_ check: Investigation) {
+            guard let advisor = check.advisor, grant == settings.authorization, settings.checkEnabled else { return }
+            advisor.advise(settings,preview:check.reviewPreview,material:check.material)
+        }
         let selection = Selection.read(allowed:true,secure:false) { input }
         guard let value = selection.text else { notice = selection.notice ?? ""; return }
         text = value
@@ -159,6 +169,7 @@ final class Investigation: ObservableObject {
                     self.assessment = report.assessment
                     self.searching = false
                     self.status = ""
+                    advise(self)
                     guard self.useModel, report.assessment.verdict == .challenge else { return }
                     self.thinking = true
                     let result = await self.judge(value,report)
@@ -187,6 +198,7 @@ final class Investigation: ObservableObject {
             status = preference == "-" ? "Text only" : candidates.isEmpty
                 ? "No unique project match. Choose one to include its evidence."
                 : "Several projects fit. Select one to check its private context."
+            advise(self)
             return
         }
         let name = Self.name(scope)
@@ -196,6 +208,7 @@ final class Investigation: ObservableObject {
               let key = MeetingContext.key(for:project),
               desk.projects.filter({ MeetingContext.key(for:$0) == key }).count == 1 else {
             status = "Local meeting history only"
+            advise(self)
             return
         }
         let request = ProjectLookup(name:project,key:key,repositories:desk.origins(for:projects),
@@ -207,6 +220,7 @@ final class Investigation: ObservableObject {
             self.searching = false
             self.status = message.isEmpty ? "Checked project sources" : message
             self.reviewDocuments = Array(docs.prefix(28))
+            defer { advise(self) }
             guard memory == nil, !docs.isEmpty else { return }
             for (title,content) in docs.prefix(28) { coach.add(String(content.prefix(12000)),source:title) }
             self.show(coach.suggest(value,force:true))

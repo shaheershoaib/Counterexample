@@ -80,7 +80,8 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(check.cue?.kind,"Hosting migration")
         for _ in 0..<100 where check.searching { try await Task.sleep(for:.milliseconds(10)) }
         XCTAssertEqual(check.report?.projectCount,2)
-        XCTAssertTrue(check.question.contains("Postgres"))
+        XCTAssertTrue(check.assessment?.reason.contains("Postgres") == true)
+        XCTAssertFalse(check.question.localizedCaseInsensitiveContains("loader"))
         XCTAssertTrue(check.reviewPreview.contains("birch-rest"))
         XCTAssertTrue(check.reviewPreview.contains("volume"))
         let material = check.material

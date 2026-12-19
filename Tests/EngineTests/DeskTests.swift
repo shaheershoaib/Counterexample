@@ -4,6 +4,70 @@ import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testLivePromptIsVisibleWhileTypingAndPreservesTheSession() {
+        let desk = Desk(), now = Date()
+        desk.manual = true
+        desk.retaining = false
+        desk.draft = "Do not erase"
+        desk.surface = .check
+        desk.observe("Zoom",now:now)
+        XCTAssertNil(desk.callPrompt)
+        desk.observe("Zoom",now:now.addingTimeInterval(3))
+        XCTAssertEqual(desk.callPrompt,"Zoom")
+        XCTAssertNil(desk.client)
+        XCTAssertNil(desk.audio.status)
+        XCTAssertEqual(desk.draft,"Do not erase")
+        desk.dismissPrompt()
+        desk.observe("Zoom",now:now.addingTimeInterval(6))
+        XCTAssertNil(desk.callPrompt)
+        XCTAssertEqual(desk.draft,"Do not erase")
+    }
+
+    @MainActor func testDetectedCallOffersExplicitSwitchInsteadOfReplacingTypedMeeting() {
+        let desk = Desk(), now = Date()
+        desk.manual = true
+        desk.holdContext = true
+        desk.retaining = false
+        desk.hear("Do we have the wrong phone field?")
+        desk.observe("Slack",now:now)
+        desk.observe("Slack",now:now.addingTimeInterval(3))
+        XCTAssertTrue(desk.manual)
+        XCTAssertEqual(desk.meeting.turns.count,1)
+        XCTAssertEqual(desk.callPrompt,"Slack")
+        desk.readAgenda = { _ in [] }
+        desk.openDetectedCall()
+        XCTAssertEqual(desk.client,"Slack")
+        XCTAssertEqual(desk.modal,.listen)
+        XCTAssertFalse(desk.manual)
+        XCTAssertTrue(desk.meeting.turns.isEmpty)
+        XCTAssertNil(desk.audio.status)
+        desk.cancelLookups()
+    }
+
+    @MainActor func testAgendaRefreshAndJoiningNeverStartCapture() async throws {
+        let desk = Desk(), now = Date()
+        let link = try XCTUnwrap(URL(string:"https://meet.google.com/abc-defg-hij"))
+        let event = Appointment(title:"Design",start:now.addingTimeInterval(300),end:now.addingTimeInterval(900),joinURL:link)
+        var opened: URL?
+        desk.openMeeting = { opened = $0; return true }
+        desk.readAgenda = { _ in [event] }
+        desk.refreshAgenda(now)
+        for _ in 0..<60 where desk.loadingAgenda { try await Task.sleep(for:.milliseconds(5)) }
+        XCTAssertEqual(desk.agenda,[event])
+        XCTAssertNil(desk.appointment)
+        XCTAssertNil(opened)
+        desk.join(event)
+        XCTAssertEqual(opened,link)
+        XCTAssertNil(desk.audio.status)
+        XCTAssertNil(desk.client)
+        XCTAssertTrue(desk.records.isEmpty)
+        desk.toggleDetection()
+        XCTAssertTrue(desk.agenda.isEmpty)
+        opened = nil
+        desk.join(event)
+        XCTAssertNil(opened)
+    }
+
     @MainActor func testTypedMeetingDoesNotForceAChallengeForEachLine() throws {
         let desk = Desk()
         desk.holdContext = true
@@ -22,7 +86,7 @@ final class DeskTests: XCTestCase {
         add(response)
         let follow = try XCTUnwrap(desk.meeting.cue)
         XCTAssertEqual(follow.kind,"Follow-up")
-        XCTAssertTrue(follow.question.contains("production"))
+        XCTAssertTrue(follow.question.contains("real app"))
         XCTAssertTrue(desk.livePreview.contains(claim))
         XCTAssertTrue(desk.livePreview.contains(question))
         XCTAssertTrue(desk.livePreview.contains(response))
@@ -49,7 +113,7 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(observed?.claim.contains("4 hours") == true)
         XCTAssertEqual(observed?.question,question)
         XCTAssertTrue(observed?.reply?.contains("prototype environment") == true)
-        XCTAssertTrue(desk.meeting.exchange?.explanation.contains("CI") == true)
+        XCTAssertTrue(desk.meeting.exchange?.explanation.contains("testing") == true)
         desk.hear("Why are we using the wrong phone field?",speaker:.others)
         try await Task.sleep(for:.milliseconds(100))
         XCTAssertNil(desk.meeting.exchange)
