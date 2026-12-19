@@ -4,6 +4,18 @@ import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testExpandingMemoryFitsTheMenuBarDisplay() {
+        let display = CGRect(x:-1440,y:20,width:1440,height:850)
+        let initial = CGRect(x:-474,y:500,width:464,height:306)
+        XCTAssertEqual(Lifetime.visibleOrigin(initial,in:display),initial.origin)
+        var memory = initial
+        memory.size = CGSize(width:790,height:579)
+        memory.origin.y = initial.maxY - memory.height
+        let origin = Lifetime.visibleOrigin(memory,in:display)
+        XCTAssertEqual(origin,CGPoint(x:-800,y:227))
+        XCTAssertTrue(display.contains(CGRect(origin:origin,size:memory.size)))
+    }
+
     @MainActor func testNamesAndSingleTurnCorrection() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }

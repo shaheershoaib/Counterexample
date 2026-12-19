@@ -14,7 +14,7 @@ private final class CompanionPanel: NSPanel {
 }
 
 @MainActor
-final class Lifetime: NSObject, NSApplicationDelegate {
+final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let desk = Desk()
     private lazy var selectionService = SelectionService { [weak self] selection in
         guard let self else { return }
@@ -46,6 +46,7 @@ final class Lifetime: NSObject, NSApplicationDelegate {
         let host = NSHostingController(rootView:Workspace(desk:desk))
         host.sizingOptions = [.preferredContentSize,.minSize,.maxSize]
         panel.contentViewController = host
+        panel.delegate = self
         panel.setContentSize(host.view.fittingSize)
         let menu = NSMenu()
         let app = NSMenuItem()
@@ -125,6 +126,18 @@ final class Lifetime: NSObject, NSApplicationDelegate {
     @objc private func stop() { desk.audio.stop() }
     @objc private func pause() { desk.toggleDetection() }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    // SwiftUI can widen the panel while its left edge is beside the menu bar icon.
+    static func visibleOrigin(_ frame: CGRect, in area: CGRect) -> CGPoint {
+        CGPoint(x:max(area.minX + 8,min(frame.minX,area.maxX - frame.width - 10)),
+                y:min(area.maxY - frame.height - 8,max(frame.minY,area.minY + 8)))
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard panel.isVisible, let area = panel.screen?.visibleFrame else { return }
+        let origin = Self.visibleOrigin(panel.frame,in:area)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+    }
 
     private func present(focus: Bool) {
         if !panel.isVisible, let window = item.button?.window, let screen = window.screen ?? NSScreen.main {
