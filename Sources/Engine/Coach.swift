@@ -23,6 +23,7 @@ public struct Cue: Identifiable {
         case "Prior decision", "Earlier decision": return "The original agreement still applies."
         case "Field mapping": return "The displayed value comes from the intended source field."
         case "Prototype estimate": return "The estimate covers the same data, permissions and integrations as the live workflow."
+        case "Follow-up": return "The answer covers the remaining steps needed to deliver the change."
         case "Hosting migration": return "The target can run every workload and preserve the data the application relies on."
         case "Count check": return "Both figures count the same records over the same period."
         case "Commitment": return "The people and dependencies needed to deliver are ready."
@@ -78,7 +79,7 @@ public struct Coach {
         }
     }
 
-    private func rank(_ text: String, prior: [String]) -> [Passage] {
+    func rank(_ text: String, prior: [String]) -> [Passage] {
         let keys = Self.tokens(text)
         let context = Self.tokens(prior.suffix(2).joined(separator: " ")).subtracting(keys)
         var scores: [(index: Int, score: Double)] = []
@@ -102,6 +103,92 @@ public struct Coach {
         return result
     }
 
+    public struct Reply: Sendable {
+        public let reason: String
+        public let question: String?
+        public let resolved: Bool
+        public init(_ reason: String, question: String? = nil, resolved: Bool = false) {
+            self.reason = reason
+            self.question = question
+            self.resolved = resolved
+        }
+    }
+
+    static func repeats(_ text: String, question: String) -> Bool {
+        let incoming = tokens(text), expected = tokens(question)
+        guard !expected.isEmpty else { return false }
+        if incoming == expected { return true }
+        let common = incoming.intersection(expected).count
+        return (text.contains("?") || text.lowercased().contains("asked")) &&
+            common >= 3 && common * 4 >= 3 * max(expected.count,incoming.count)
+    }
+
+    public static func canUse(_ result: Reply, for exchange: Meeting.Exchange) -> Bool {
+        guard !exchange.resolved else { return false }
+        if result.resolved, let text = exchange.reply?.lowercased(),
+           uncertain(text) || exchange.kind == "Hosting migration" { return false }
+        if exchange.kind == "Prototype estimate" {
+            // A claim about the environment alone cannot establish production parity.
+            guard !result.resolved, let question = result.question?.lowercased() else { return false }
+            let reasoning = (result.reason + " " + question).lowercased()
+            guard ["endpoint","api","permission","ci ","pipeline","test","validation","save","field"].contains(where:question.contains),
+                  ["api","endpoint","backend"].contains(where:reasoning.contains),
+                  reasoning.range(of:#"\bci\b|pipeline"#,options:.regularExpression) != nil else { return false }
+        }
+        return true
+    }
+
+    static func uncertain(_ text: String) -> Bool {
+        text.range(of:#"\b(not|never|no real|failed|failing|would|might|could|if|will|plan|mock(ed)?|untested|cannot|\w+n['’]t)\b"#,options:.regularExpression) != nil
+    }
+
+    static func preservedWrites(_ text: String) -> Bool {
+        text.contains("roll") && text.contains("write") &&
+            ["without losing","no lost writes","preserved","kept all","retained","writes survived"].contains(where:text.contains)
+    }
+
+    static func reply(to exchange: Meeting.Exchange) -> Reply {
+        let lower = (exchange.reply ?? "").lowercased()
+        if exchange.kind == "Prototype estimate" {
+            let replies = exchange.previous.filter { $0.hasPrefix("Reply: ") }.map { $0.lowercased() } + [lower]
+            let positives = replies.filter { !uncertain($0) }
+            if !uncertain(lower) && ["only estimating the ui","estimate is ui only","only estimating frontend"].contains(where:lower.contains) {
+                return Reply("That narrows the estimate to UI work. It no longer promises the same time to ship.",resolved:true)
+            }
+            let api = replies.last { text in ["existing endpoint","same api","real api","production api"].contains(where:text.contains) }
+            if let api, !uncertain(api) {
+                let tested = positives.contains { $0.contains("permission") && $0.contains("existing record") && $0.contains("test") }
+                let ci = replies.last { $0.contains("ci ") || $0.contains("pipeline") } ?? ""
+                let passed = !uncertain(ci) && ["passed","green"].contains(where:ci.contains)
+                if tested && passed && !uncertain(lower) {
+                    return Reply("The team reports the production path and CI passed. That supports this estimate for the change tested.",resolved:true)
+                }
+                if tested {
+                    return Reply("That covers the production data path. The estimate still depends on whether CI found any regressions.",
+                                 question:"Did the production app's CI pass for this change?")
+                }
+                if passed {
+                    return Reply("Reusing the API and passing CI reduces the risk. A real record might still fail validation.",
+                                 question:"Did the save work for an existing record with a normal user's permissions?")
+                }
+                return Reply("Reusing the API makes the estimate more plausible. Validation, permissions and CI can still affect delivery.",
+                             question:"Has that change passed the production app's permission checks and CI?")
+            }
+            return Reply("The prototype shows how fast the UI changed. If a field needs a new endpoint, backend validation, permission checks and CI could add time.",
+                         question:"Can we trace one changed field through the production API to see if the existing endpoint can save it?")
+        }
+        if exchange.kind == "Hosting migration" {
+            if !uncertain(lower) && lower.contains("tested") && preservedWrites(lower) {
+                return Reply("The reported rollback test addresses the concern about losing new writes.",resolved:true)
+            }
+            return Reply("The open question is whether new writes survive the switch back.")
+        }
+        if !uncertain(lower) && ["that answers","we resolved","already confirmed","we confirmed","issue is resolved"].contains(where:lower.contains) {
+            return Reply("The speaker reports this was addressed. No further question for now.",resolved:true)
+        }
+        return Reply("I've kept this reply with the original claim. No new objection yet.")
+    }
+
     public func suggest(_ text: String, prior: [String] = [], mode: Mode = .demo, force: Bool = false) -> Cue? {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = input.lowercased().replacingOccurrences(of: "’", with: "'")
@@ -116,10 +203,10 @@ public struct Coach {
         let moving = has("move ","moved ","moving ","migrat","switch ","transfer ","cutover","porting ")
         if prototype && estimate {
             kind = "Prototype estimate"
-            question = "Did that estimate include saving through the real API, checking permissions and testing existing records, or just the prototype UI?"
+            question = "Did those hours include the production API, permissions and CI checks, or just the prototype UI?"
         } else if moving && has("cloudflare","railway","vercel","hosting","frontend","backend","infrastructure","deployments") {
             kind = "Hosting migration"
-            question = "Which services can move independently, and what happens to stored data and background jobs if we roll back?"
+            question = "If we roll back after the new deployment accepts its first write, how do we keep that change?"
         } else if has("we agreed", "didn't we", "thought we", "previously", "last time", "out of scope") {
             kind = "Prior decision"
             question = "Which decision should we treat as current, and what changed since the last review?"

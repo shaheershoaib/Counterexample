@@ -57,22 +57,27 @@ struct CheckView: View {
                                 Text(check.searching && !check.status.isEmpty ? check.status : check.searching ? "Looking for project evidence…" : "Thinking on this Mac…")
                             }.font(.callout).foregroundStyle(.secondary)
                         }
-                        if !check.question.isEmpty {
+                        if !check.searching && (check.assessment != nil || !check.question.isEmpty) {
                             HStack {
-                                Text("Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                                Text(check.assessment?.verdict.rawValue ?? "Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                                 Spacer()
-                                if !check.searching {
-                                    ModelReviewButton(settings:desk.models,preview:check.reviewPreview,material:check.material)
-                                        .id(check.reviewID)
+                                ModelReviewButton(settings:desk.models,preview:check.reviewPreview,material:check.material)
+                                    .id(check.reviewID)
+                                if !check.question.isEmpty {
+                                    Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
+                                        .buttonStyle(.borderless).accessibilityLabel("Copy question")
                                 }
-                                Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
-                                    .buttonStyle(.borderless).accessibilityLabel("Copy question")
                             }
-                            Text(check.question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
+                            if let reason = check.assessment?.reason, !reason.isEmpty {
+                                Text(reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                            }
+                            if !check.question.isEmpty {
+                                Text(check.question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
+                            }
                         }
                         if let report = check.report {
                             deployment(report)
-                        } else if check.cue != nil {
+                        } else if check.cue != nil && !check.searching {
                             ordinary
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(.bottom,8)
@@ -122,7 +127,7 @@ struct CheckView: View {
             Text("Candidate projects (\(report.projectCount))").font(.headline)
             facts(report.matches)
         }
-        if !report.notes.isEmpty {
+        if !report.notes.isEmpty && check.assessment?.verdict != .accept {
             Divider()
             Text("What to verify").font(.headline)
             ForEach(report.notes,id:\.self) { note in Text(note).textSelection(.enabled) }

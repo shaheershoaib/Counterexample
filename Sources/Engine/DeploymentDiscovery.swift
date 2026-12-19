@@ -8,8 +8,45 @@ public struct DeploymentDiscovery: Sendable {
         public let detail: String
         public let link: URL?
     }
-    public struct Report: Sendable {
+    public struct Assessment: Sendable {
+        public enum Verdict: String, Sendable {
+            case challenge = "Worth challenging"
+            case accept = "No material objection"
+            case unknown = "Not enough evidence"
+            case inquiry = "Question to ask"
+        }
+        enum Risk { case dependency, rollback, retry }
+        var risk: Risk? = nil
+        public let verdict: Verdict
+        public let reason: String
         public let question: String
+    }
+    public struct Report: Sendable {
+        public let assessment: Assessment
+        public let alternatives: [Assessment]
+        public var question: String { assessment.question }
+
+        public func judged(choice: String, quote: String, claim: String) -> Assessment {
+            let options = [assessment] + alternatives
+            guard assessment.verdict == .challenge else { return assessment }
+            if let index = ["A","B","C"].firstIndex(of:choice), options.indices.contains(index) {
+                return options[index]
+            }
+            // A model can stand down only on evidence in the speaker's actual claim.
+            let proof = quote.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\"")))
+            let lower = proof.lowercased()
+            let statement = claim.lowercased()
+            guard choice == "PASS", (15...540).contains(proof.count), claim.contains(proof),
+                  !Coach.uncertain(lower), !lower.contains("?"),
+                  statement.range(of:#"\b(failed|failing|lost (?:some |new )?writes|duplicated jobs|untested|not tested)\b"#,options:.regularExpression) == nil,
+                  ["tested","verified","rehearsed","passed"].contains(where:lower.contains) else { return assessment }
+            for option in options {
+                if option.risk == .dependency && !(lower.contains("railway") && ["blocked","disabled","disconnected","offline"].contains(where:lower.contains)) { return option }
+                if option.risk == .rollback && !Coach.preservedWrites(lower) { return option }
+                if option.risk == .retry && !["no duplicate","without duplicat","idempotent","without losing writes or duplicat"].contains(where:lower.contains) { return option }
+            }
+            return Assessment(verdict:.accept,reason:"The reported rehearsal addresses the failure cases visible here. I would accept this plan on that evidence.",question:"")
+        }
         public let basis: String
         public let matches: [Fact]
         public let other: [Fact]
@@ -132,7 +169,6 @@ public struct DeploymentDiscovery: Sendable {
         })
         let workers = list(workloads.map(\.name).filter { $0.range(of:#"(?i)loader|worker|cron|queue|job|mcp"#,options:.regularExpression) != nil })
         let environments = list(candidates.map(\.environment).filter { !$0.isEmpty })
-        let target = toCloudflare ? " to Cloudflare" : ""
         var notes: [String] = []
         if !storage.isEmpty {
             notes.append("Stateful services: \(storage). Identify data owners, backup and rollback requirements before moving traffic.")
@@ -141,21 +177,53 @@ public struct DeploymentDiscovery: Sendable {
         if !workers.isEmpty { notes.append("Check how \(workers) run, authenticate and reach their dependencies outside the web request path.") }
         if !environments.isEmpty { notes.append("Railway environments: \(environments). A label or successful deploy does not establish which system serves customers.") }
         if toCloudflare { notes.append("Cloudflare is the requested destination. Target capacity and compatibility have not been checked.") }
-        let question: String
-        if candidates.isEmpty {
-            question = "Which project and environment should we use to verify the current deployment\(migration ? " before moving it" : "")?"
-        } else if migration && (!storage.isEmpty || !workers.isEmpty) {
-            let extras = [storage,workers].flatMap { $0.components(separatedBy:", ") }.filter { !$0.isEmpty }
-            let names = ListFormatter.localizedString(byJoining:extras)
-            question = "Should \(names) move\(target) with the application code, or stay on Railway?"
-        } else if migration {
-            let examples = list(candidates.map(\.name))
-            question = "Which environments for \(examples) are in the move\(target), and what must stay available for rollback?"
-        } else {
-            let names = list(candidates.map(\.name))
-            question = "Which live domains route to \(names), and which of these deployments are only for testing?"
-        }
-        return Report(question:question,basis:basis,matches:candidates.map(fact),other:others.map(fact),
+        let choices = assessments(candidates,coverage:inventory.coverage)
+        return Report(assessment:choices[0],alternatives:Array(choices.dropFirst()),basis:basis,matches:candidates.map(fact),other:others.map(fact),
                       notes:notes,coverage:inventory.coverage,projectCount:count)
+    }
+
+    private func assessments(_ rows: [DeploymentInventory.Project], coverage: [String]) -> [Assessment] {
+        let missing = Assessment(verdict:.unknown,reason:"I couldn't establish the current deployment from these sources. There's no basis for a recommendation yet.",question:"")
+        guard !rows.isEmpty else { return [missing] }
+        if !migration {
+            let names = Set(rows.map(\.name)).sorted().prefix(4).joined(separator:", ")
+            return [Assessment(verdict:.inquiry,reason:"",question:"Which live domains route to \(names), and which of these deployments are only for testing?")]
+        }
+        let destination = toCloudflare ? "Cloudflare" : "the new deployment"
+        let partial = coverage.isEmpty || coverage.contains { $0.contains("partial") || $0.contains("unavailable") }
+        var dependencies: [Assessment] = [], rollbacks: [Assessment] = [], jobs: [Assessment] = []
+        var combined: Assessment?
+        // A job in one environment cannot establish a write path into another project's store.
+        for row in rows where row.provider == .railway {
+            let source = [row.name,row.environment].filter { !$0.isEmpty }.joined(separator:" / ")
+            let job = row.services.first { $0.name.range(of:#"(?i)(^|[-_. ])(loader|worker|cron|queue|job|scheduler)([-_. ]|$)"#,options:.regularExpression) != nil }?.name
+            let db = row.services.first { service in
+                service.name.range(of:#"(?i)(^|[-_. ])(postgres(ql)?|mysql|redis|mongodb)([-_. ]|$)"#,options:.regularExpression) != nil
+            }
+            if let store = db ?? row.services.first(where:\.volume) {
+                let evidence = "\(source) lists \(store.name)" + (store.volume ? " with an attached volume." : ".")
+                if toCloudflare {
+                    let check = job.map { "run \($0) and " } ?? ""
+                    let write = db == nil ? "a file saved by \(store.name) after a restart" : "a fresh \(store.name) write"
+                    dependencies.append(Assessment(risk:.dependency,verdict:.challenge,
+                        reason:"\(evidence) A working Cloudflare demo could still be using the original Railway storage. I'd test independence before shutting Railway down.",
+                        question:"With Railway blocked in staging, can we \(check)read back \(write) through Cloudflare?"))
+                    if job != nil && db != nil && combined == nil { combined = dependencies.last }
+                }
+                rollbacks.append(Assessment(risk:.rollback,verdict:.challenge,
+                    reason:"\(evidence) Switching traffic back to the old app could strand changes made after the data was copied.",
+                    question:"If we roll back after \(destination) accepts a write, how do we keep that change in \(store.name)?"))
+            }
+            if let job {
+                jobs.append(Assessment(risk:.retry,verdict:.challenge,
+                    reason:"\(source) lists \(job). If both deployments pick up the same work during cutover, one item could be processed twice.",
+                    question:"If \(job) retries a partly completed run on \(destination), what prevents a duplicate update?"))
+            }
+        }
+        if !dependencies.isEmpty || !rollbacks.isEmpty || !jobs.isEmpty {
+            return [combined ?? dependencies.first,rollbacks.first,jobs.first].compactMap { $0 }
+        }
+        guard !partial, rows.allSatisfy({ $0.provider == .railway ? !$0.services.isEmpty : $0.hasDeployment }) else { return [missing] }
+        return [Assessment(verdict:.accept,reason:"The matched deployments show no concrete conflict with the proposed move. This inventory alone can't establish runtime compatibility.",question:"")]
     }
 }

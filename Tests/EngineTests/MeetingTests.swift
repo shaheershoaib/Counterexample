@@ -42,6 +42,76 @@ final class MeetingTests: XCTestCase {
         XCTAssertEqual(cue.hits.first?.source, "Mapping")
         XCTAssertTrue(cue.trigger.hasPrefix("Are we pulling"))
     }
+    func testQuestionAndAnswerStayWithTheOriginalEstimate() throws {
+        var m = Meeting()
+        let claim = "The prototype UI took four hours so it should be that fast on real apps."
+        m.hear(claim,speaker:.others)
+        let initial = try XCTUnwrap(m.cue)
+        m.hear(initial.question,speaker:.you)
+        XCTAssertNil(m.cue)
+        m.hear("One second.")
+        m.hear("Let me check.")
+        m.hear("Oh, I did this on the prototype environment.")
+        let follow = try XCTUnwrap(m.cue)
+        XCTAssertEqual(follow.kind,"Follow-up")
+        XCTAssertNotEqual(follow.question,initial.question)
+        XCTAssertTrue(follow.question.contains("production"))
+        m.hear(follow.question,speaker:.typed)
+        m.hear("We tested the same real API, permissions and existing records in production and CI passed.")
+        XCTAssertNil(m.cue)
+        m.hear("Are we using the wrong email field?")
+        XCTAssertEqual(m.cue?.kind,"Field mapping")
+    }
+
+    func testFollowUpReflectsExactlyWhatWasEstablished() throws {
+        var m = Meeting()
+        m.hear("The prototype UI took four hours so real apps should be that fast.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We used the existing endpoint and the real API.")
+        XCTAssertTrue(m.cue?.question.contains("CI") == true)
+        XCTAssertFalse(m.cue?.question.contains("new or modified") == true)
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("Permissions and existing records were tested in production and CI passed.")
+        XCTAssertTrue(m.exchange?.resolved == true)
+        XCTAssertNil(m.cue)
+        m.reconsider()
+        XCTAssertNil(m.cue)
+        m.dismiss()
+        XCTAssertNil(m.exchange)
+    }
+
+    func testDeclinedCheckIsNotProof() throws {
+        var m = Meeting()
+        m.hear("The UI in the prototype took 4 hours so production should be quick.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We have not tested the real API, permissions or existing records.")
+        XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
+        XCTAssertTrue(m.exchange?.explanation.contains("CI") == true)
+    }
+
+    func testEvidenceNarrowsTheUnresolvedWork() throws {
+        var m = Meeting()
+        m.hear("The prototype UI took four hours so real apps should be that fast.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We tested the real API, permissions and existing records in production.")
+        XCTAssertTrue(try XCTUnwrap(m.cue?.question).contains("CI"))
+        m.hear("CI failed on this branch.")
+        XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
+        m.hear("CI passed after we fixed the test.")
+        XCTAssertTrue(try XCTUnwrap(m.exchange).resolved)
+    }
+
+    func testIncompleteRepliesCannotBeJoinedIntoProof() throws {
+        var m = Meeting()
+        m.hear("The prototype UI took four hours so real apps should be that fast.")
+        m.hear("It was prototype UI only.")
+        XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
+        m.hear("We didn't test the real API.")
+        m.hear("Permissions and existing records were tested and CI passed.")
+        XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
+        XCTAssertTrue(m.cue?.question.contains("endpoint") == true || m.exchange?.explanation.contains("endpoint") == true)
+    }
+
     func testMaximumSourceSet() {
         var coach = Coach()
         coach.add((0..<12000).map { "Sales order \($0) maps to the expected invoice number." }.joined(separator:"\n"), source:"Sample")

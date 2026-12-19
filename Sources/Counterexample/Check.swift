@@ -56,7 +56,9 @@ final class Investigation: ObservableObject {
     var useModel = true
     var fetch: (ProjectLookup) async -> ([(String,String)],String) = { await $0.documents() }
 
-    var question: String { report?.question ?? insight?.question ?? cue?.question ?? "" }
+    @Published private(set) var assessment: DeploymentDiscovery.Assessment?
+    var judge: (String,DeploymentDiscovery.Report) async -> DeploymentDiscovery.Assessment = { await OnDevice.judge($0,report:$1) }
+    var question: String { assessment?.question ?? insight?.question ?? cue?.question ?? "" }
     var assumption: String { insight?.assumption ?? cue?.assumption ?? "" }
 
     private(set) var reviewID = UUID()
@@ -90,6 +92,7 @@ final class Investigation: ObservableObject {
         generation?.cancel()
         task = nil
         generation = nil
+        assessment = nil
         report = nil
         candidates = []
         cue = nil
@@ -151,9 +154,17 @@ final class Investigation: ObservableObject {
                     let results = await inventory(discovery)
                     guard let self, !Task.isCancelled else { return }
                     self.cue = nil
-                    self.report = discovery.report(results)
+                    let report = discovery.report(results)
+                    self.report = report
+                    self.assessment = report.assessment
                     self.searching = false
                     self.status = ""
+                    guard self.useModel, report.assessment.verdict == .challenge else { return }
+                    self.thinking = true
+                    let result = await self.judge(value,report)
+                    guard !Task.isCancelled else { return }
+                    self.assessment = result
+                    self.thinking = false
                 }
                 return
             }

@@ -110,6 +110,45 @@ final class CheckTests: XCTestCase {
         XCTAssertFalse(check.searching)
     }
 
+    @MainActor func testMigrationJudgmentDoesNotOutliveTheClaim() async {
+        let desk = Desk()
+        let check = desk.check
+        check.inventory = { discovery in
+            await DeploymentInventory.read(discovery.providers,query:discovery,run:DeploymentInventoryTests.fixture)
+        }
+        check.judge = { claim,report in
+            try? await Task.sleep(for:.milliseconds(60))
+            return report.judged(choice:"B",quote:"",claim:claim)
+        }
+        check.analyze("Move everything to Cloudflare.",desk:desk)
+        for _ in 0..<100 where check.searching { try? await Task.sleep(for:.milliseconds(5)) }
+        XCTAssertTrue(check.thinking)
+        XCTAssertTrue(check.question.contains("Railway blocked"))
+        check.clear()
+        try? await Task.sleep(for:.milliseconds(95))
+        XCTAssertFalse(check.thinking)
+        XCTAssertNil(check.assessment)
+        XCTAssertTrue(check.question.isEmpty)
+    }
+
+    @MainActor func testOnDeviceMigrationJudgmentWhenRequested() async throws {
+        guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
+        let desk = Desk()
+        let check = desk.check
+        check.inventory = { discovery in
+            await DeploymentInventory.read(discovery.providers,query:discovery,run:DeploymentInventoryTests.fixture)
+        }
+        for covered in [false,true] {
+            let proof = " We tested with Railway blocked and verified rollback without losing writes or duplicating jobs."
+            check.analyze("Move everything from Vercel and Railway to Cloudflare." + (covered ? proof : ""),desk:desk)
+            for _ in 0..<240 where check.searching || check.thinking { try await Task.sleep(for:.milliseconds(50)) }
+            let assessment = try XCTUnwrap(check.assessment)
+            print("On-device migration",assessment.verdict,assessment.reason,assessment.question)
+            XCTAssertEqual(assessment.verdict,covered ? .accept : .challenge)
+            XCTAssertEqual(check.question.isEmpty,covered)
+        }
+    }
+
     @MainActor func testSignedInDeploymentClaimWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["CHECK_CONNECTIONS"] == "1" else { return }
         let desk = Desk()

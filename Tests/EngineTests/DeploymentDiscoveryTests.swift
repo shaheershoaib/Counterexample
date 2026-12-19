@@ -25,6 +25,52 @@ final class DeploymentDiscoveryTests: XCTestCase {
         XCTAssertEqual(report.matches[0].link,nil)
     }
 
+    func testAFullMoveGetsOneFalsifiableObjectionInsteadOfReopeningScope() throws {
+        for claim in [input,"Move everything from Vercel and Railway to Cloudflare."] {
+            let report = try XCTUnwrap(DeploymentDiscovery(claim,projects:[])).report(inventory)
+            print("Migration intervention",report.question)
+            XCTAssertFalse(report.question.contains("stay on Railway"))
+            XCTAssertFalse(report.question.hasPrefix("Should "))
+            XCTAssertTrue(report.question.contains("Railway blocked"))
+            XCTAssertTrue(report.question.contains("Postgres"))
+            XCTAssertTrue(report.question.contains("pg-loader"))
+            XCTAssertTrue(report.question.contains("Cloudflare"))
+            XCTAssertEqual(report.question.filter { $0 == "?" }.count,1)
+        }
+    }
+
+    func testNoEvidenceAndNoMaterialObjectionDoNotForceAQuestion() throws {
+        let query = try XCTUnwrap(DeploymentDiscovery("Move Birch from Vercel to Cloudflare",projects:[]))
+        let verified = DeploymentInventory(rows:[.init(provider:.vercel,name:"birch",team:"Studio",hasDeployment:true)],coverage:["Vercel · 1 project"])
+        XCTAssertEqual(query.report(verified).assessment.verdict,.accept)
+        XCTAssertEqual(query.report(verified).question,"")
+        XCTAssertEqual(query.report(DeploymentInventory(coverage:["Vercel unavailable"])).assessment.verdict,.unknown)
+        var limited = verified
+        limited.coverage = ["Vercel · 1 project (partial)"]
+        XCTAssertEqual(query.report(limited).assessment.verdict,.unknown)
+        XCTAssertEqual(query.report(DeploymentInventory(coverage:["Vercel unavailable"])).question,"")
+    }
+
+    func testTheAssessmentUsesOnlyTheSameEnvironmentAndRejectsFalseClearance() throws {
+        let report = try XCTUnwrap(DeploymentDiscovery(input,projects:[])).report(inventory)
+        XCTAssertEqual(report.assessment.verdict,.challenge)
+        XCTAssertTrue(report.assessment.reason.contains("birch-rest / production"))
+        XCTAssertTrue(report.assessment.reason.contains("volume"))
+        let ignored = report.judged(choice:"PASS",quote:"We tested everything with Railway blocked.",claim:input)
+        XCTAssertEqual(ignored.verdict,.challenge)
+        XCTAssertEqual(report.judged(choice:"PASS",quote:input,claim:input).verdict,.challenge)
+        let proof = "We tested with Railway blocked and verified rollback without losing writes or duplicating jobs."
+        XCTAssertEqual(report.judged(choice:"PASS",quote:proof,claim:input + " " + proof).verdict,.accept)
+        XCTAssertEqual(report.judged(choice:"PASS",quote:proof,claim:input + " " + proof).question,"")
+        let failure = "We tested with Railway blocked and verified rollback lost writes and duplicated jobs."
+        XCTAssertEqual(report.judged(choice:"PASS",quote:failure,claim:input + " " + failure).verdict,.challenge)
+        XCTAssertEqual(report.judged(choice:"PASS",quote:proof,claim:input + " " + proof + " But retries failed.").verdict,.challenge)
+        var unrelated = inventory
+        unrelated.rows[0].services.removeFirst()
+        unrelated.rows[1].services = [.init(name:"pg-loader",status:"SUCCESS")]
+        XCTAssertFalse(try XCTUnwrap(DeploymentDiscovery(input,projects:[])).report(unrelated).question.contains("pg-loader"))
+    }
+
     func testNamedFamiliesServicesAndManualFilters() throws {
         for prefix in ["Birch","pg-loader"] {
             let query = try XCTUnwrap(DeploymentDiscovery(prefix + " " + input,projects:[]))

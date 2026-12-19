@@ -122,6 +122,13 @@ final class ModelReviewTests: XCTestCase {
         }
     }
 
+    func testReviewCanAcceptThePlanWithoutAForcedQuestion() {
+        let prompt = ModelReview.preview(claim:"Move everything to Cloudflare",evidence:[])
+        XCTAssertTrue(prompt.contains("No material objection"))
+        XCTAssertTrue(prompt.contains("scope"))
+        XCTAssertFalse(prompt.contains("and one specific question or test"))
+    }
+
     func testLocalAssessmentWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
         let local = ModelReview { _ in XCTFail("Local review used network"); throw CancellationError() }

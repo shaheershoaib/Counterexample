@@ -8,22 +8,30 @@ final class Desk: ObservableObject {
     let models = ReviewSettings(defaults:.standard)
 
     func investigateCue() {
-        guard let cue = meeting.cue else { return }
-        receive(Selection(text:cue.trigger,notice:nil))
+        if let exchange = meeting.exchange {
+            receive(Selection(text:([exchange.claim] + exchange.context).joined(separator:"\n"),notice:nil))
+        } else if let cue = meeting.cue {
+            receive(Selection(text:cue.trigger,notice:nil))
+        }
     }
 
     var livePreview: String {
+        if let exchange = meeting.exchange {
+            let hits = meeting.cue?.hits.map { $0.source + " · " + $0.text } ?? []
+            return ModelReview.preview(claim:exchange.claim,evidence:exchange.context + hits,cueKind:exchange.kind)
+        }
         guard let cue = meeting.cue else { return "" }
         let context = meeting.context.map { "Earlier in this meeting: " + $0 }
         let sources = cue.hits.map { $0.source + " · " + $0.text }
         return ModelReview.preview(claim:cue.trigger,evidence:context + sources,cueKind:cue.kind)
     }
     var liveMaterial: ReviewMaterial {
-        let id = meeting.cue?.id, version = revision, scope = current.project
+        let id = meeting.cue?.id, thread = meeting.exchange?.id, version = revision, scope = current.project
         let files = example || replaying ? [] : manualSources + foundSources
         return ReviewMaterial(documents:files,valid:{ [weak self] in
             guard let self else { return false }
-            return self.revision == version && self.meeting.cue?.id == id && self.current.project == scope
+            return self.revision == version && self.meeting.exchange?.id == thread &&
+                self.meeting.cue?.id == id && self.current.project == scope
         })
     }
 
@@ -165,7 +173,7 @@ final class Desk: ObservableObject {
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let text = draft
         draft = ""
-        hear(text, force: true)
+        hear(text)
     }
 
     func hear(_ text: String, force: Bool = false, speaker: Speaker = .typed, voice: Int? = nil) {
@@ -173,8 +181,9 @@ final class Desk: ObservableObject {
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         if meeting.turns.isEmpty && client == nil { callStart = Date() }
         let old = meeting.cue?.id
+        let exchange = meeting.exchange?.id
         if let voice { nextVoice = max(nextVoice,voice + 1) }
-        meeting.hear(text,force:force,speaker:speaker,voice:voice)
+        meeting.hear(text,force:force,speaker:speaker,voice:voice,wording:wording)
         if retaining && !example, let turn = meeting.turns.last {
             if current.turns.isEmpty {
                 current.started = callStart
@@ -184,7 +193,7 @@ final class Desk: ObservableObject {
             current.updated = Date()
         }
         inferProject(from:text)
-        if meeting.cue?.id != old { refresh() }
+        if meeting.cue?.id != old || meeting.exchange?.id != exchange { refresh() }
         checkpoint()
     }
 
@@ -199,17 +208,51 @@ final class Desk: ObservableObject {
         else { pane = tab; expanded = true }
     }
 
+    func asked() {
+        meeting.asked(wording)
+        refresh()
+    }
+
+    var evaluateReply: (Meeting.Exchange, [String]) async throws -> Coach.Reply? = OnDevice.evaluate
+
+    private func assess(_ exchange: Meeting.Exchange) {
+        guard exchange.reply != nil, !exchange.resolved else { return }
+        let evidence = meeting.cue?.hits.map(\.text) ?? []
+        if let cue = meeting.cue { capture(cue) }
+        let review = evaluateReply
+        refining = true
+        generation = Task { [weak self] in
+            try? await Task.sleep(for:.milliseconds(180))
+            guard !Task.isCancelled else { return }
+            let result = try? await review(exchange,evidence)
+            guard let self, !Task.isCancelled, self.meeting.exchange?.id == exchange.id else { return }
+            self.refining = false
+            if let result, Coach.canUse(result,for:exchange) {
+                self.meeting.apply(result,to:exchange.id)
+                if let cue = self.meeting.cue { self.capture(cue) }
+            }
+        }
+    }
+
+    private func capture(_ cue: Cue) {
+        if retaining, !example, !replaying, let turn = meeting.cueTurn, current.turns.contains(where:{ $0.id == turn.id }) {
+            current.capture(cue,at:turn)
+        }
+        remember(cue.question)
+    }
+
     func refresh() {
         generation?.cancel()
         showAlternative = false
         alternative = nil
         modelStatus = ""
         refining = false
-        guard let cue = meeting.cue else { return }
-        if retaining, !example, !replaying, let turn = meeting.cueTurn, current.turns.contains(where:{ $0.id == turn.id }) {
-            current.capture(cue,at:turn)
+        if let exchange = meeting.exchange {
+            assess(exchange)
+            return
         }
-        remember(cue.question)
+        guard let cue = meeting.cue else { return }
+        capture(cue)
         let speaker = meeting.cueTurn?.label(meeting.names) ?? "Others"
         guard OnDevice.ready else {
             modelStatus = "Local rules only. Apple Intelligence is unavailable."

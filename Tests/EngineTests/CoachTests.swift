@@ -8,11 +8,18 @@ final class CoachTests: XCTestCase {
         let cue = try XCTUnwrap(coach.suggest("It took four hours to make those edits.",prior:["The prototype handles order edits."]))
         XCTAssertEqual(cue.kind,"Prototype estimate")
         XCTAssertTrue(cue.question.contains("API"))
+        XCTAssertTrue(cue.question.contains("CI"))
         XCTAssertEqual(cue.hits.first?.source,"Demo guide")
         XCTAssertEqual(coach.suggest("The prototype took 4 hours and production is easy.",force:true)?.kind,"Prototype estimate")
         XCTAssertEqual(coach.suggest("Moving the frontend and backend from Vercel and Railway into Cloudflare.")?.kind,"Hosting migration")
         XCTAssertNil(coach.suggest("We met four hours ago."))
         XCTAssertNil(coach.suggest("I liked the prototype colors."))
+    }
+
+    func testLiveMigrationDoesNotReopenScope() throws {
+        let cue = try XCTUnwrap(Coach().suggest("Move everything from Vercel and Railway to Cloudflare."))
+        XCTAssertTrue(cue.question.contains("write"))
+        XCTAssertFalse(cue.question.contains("Which services"))
     }
 
     func testMappingEvidence() throws {

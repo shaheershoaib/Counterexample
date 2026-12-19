@@ -236,6 +236,9 @@ private struct Focus: View {
                     Text((desk.meeting.cueTurn.map { $0.label(desk.meeting.names) + " · " } ?? "") + cue.trigger).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                         .help(cue.trigger).textSelection(.enabled)
                 }.font(.callout)
+                if let exchange = desk.meeting.exchange {
+                    Text(exchange.explanation).font(.callout).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                }
                 Text(desk.wording)
                     .font(.system(size: 22, weight: .medium, design: .serif))
                     .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
@@ -282,7 +285,28 @@ private struct Focus: View {
                     } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark") }
                         .buttonStyle(.borderless).accessibilityLabel(saved ? "Unsave question" : "Save question")
                         .help(saved ? "Remove from saved questions" : "Save for this meeting")
+                    if !desk.replaying && !desk.example {
+                        Button("Asked") { desk.asked() }.controlSize(.small).help("Keep this question open for the reply")
+                    }
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
+                }
+            } else if let exchange = desk.meeting.exchange {
+                Text(exchange.reply == nil ? "Waiting for the answer" : exchange.resolved ? "Concern addressed" : "Reply considered")
+                    .font(.headline).foregroundStyle(ink)
+                Text(exchange.question).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+                if let reply = exchange.reply {
+                    Text(reply).lineLimit(2).textSelection(.enabled)
+                    Text(exchange.explanation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                } else {
+                    Text(desk.manual ? "Add their reply below. I'll check it against the original claim." : "I'll check the response against the original claim.")
+                        .fixedSize(horizontal:false,vertical:true)
+                }
+                HStack {
+                    if desk.refining { ProgressView().controlSize(.small) }
+                    ModelReviewButton(settings:desk.models,preview:desk.livePreview,material:desk.liveMaterial)
+                        .id(exchange.id).id(desk.revision)
+                    Spacer()
+                    Button("New topic") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
                 }
             } else {
                 if audio.status == nil && desk.meeting.history.isEmpty {
@@ -386,7 +410,7 @@ private struct Controls: View {
                 }
                 if desk.manual {
                     HStack {
-                        TextField("What did someone say?",text:$desk.draft)
+                        TextField(desk.meeting.exchange.map { $0.reply == nil ? "What was their answer?" : "Add another detail or a new topic" } ?? "What did someone say?",text:$desk.draft)
                             .textFieldStyle(.roundedBorder).onSubmit { desk.submit() }
                         Button("Add") { desk.submit() }.disabled(desk.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }

@@ -4,6 +4,59 @@ import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testTypedMeetingDoesNotForceAChallengeForEachLine() throws {
+        let desk = Desk()
+        desk.holdContext = true
+        desk.retaining = false
+        @MainActor func add(_ text: String) { desk.draft = text; desk.submit() }
+        add("One moment.")
+        XCTAssertNil(desk.meeting.cue)
+        let claim = "Sam took 4 hours to make UI changes on a prototype so real apps should be just as fast."
+        add(claim)
+        let question = try XCTUnwrap(desk.meeting.cue?.question)
+        let material = desk.liveMaterial
+        add(question)
+        XCTAssertFalse(material.valid())
+        XCTAssertNil(desk.meeting.cue)
+        let response = "Sam said oh I did this on the prototype environment."
+        add(response)
+        let follow = try XCTUnwrap(desk.meeting.cue)
+        XCTAssertEqual(follow.kind,"Follow-up")
+        XCTAssertTrue(follow.question.contains("production"))
+        XCTAssertTrue(desk.livePreview.contains(claim))
+        XCTAssertTrue(desk.livePreview.contains(question))
+        XCTAssertTrue(desk.livePreview.contains(response))
+        XCTAssertEqual(desk.meeting.turns.count,4)
+        desk.reset()
+        XCTAssertTrue(desk.livePreview.isEmpty)
+    }
+
+    @MainActor func testReplyReasoningUsesTheConversationAndCannotOverwriteANewTopic() async throws {
+        let desk = Desk()
+        desk.holdContext = true
+        desk.retaining = false
+        var observed: Meeting.Exchange?
+        desk.evaluateReply = { exchange, _ in
+            observed = exchange
+            try? await Task.sleep(for:.milliseconds(60))
+            return Coach.Reply("No further objection",resolved:true)
+        }
+        desk.hear("The prototype took 4 hours so production should be easy.",speaker:.others)
+        let question = try XCTUnwrap(desk.meeting.cue?.question)
+        desk.asked()
+        desk.hear("Oh I did this on the prototype environment.",speaker:.others)
+        for _ in 0..<100 where observed == nil { try await Task.sleep(for:.milliseconds(5)) }
+        XCTAssertTrue(observed?.claim.contains("4 hours") == true)
+        XCTAssertEqual(observed?.question,question)
+        XCTAssertTrue(observed?.reply?.contains("prototype environment") == true)
+        XCTAssertTrue(desk.meeting.exchange?.explanation.contains("CI") == true)
+        desk.hear("Why are we using the wrong phone field?",speaker:.others)
+        try await Task.sleep(for:.milliseconds(100))
+        XCTAssertNil(desk.meeting.exchange)
+        XCTAssertEqual(desk.meeting.cue?.kind,"Field mapping")
+        XCTAssertFalse(desk.livePreview.contains("4 hours"))
+    }
+
     @MainActor func testReviewFollowsTheProjectAndPrototypeAcrossTurns() {
         let desk = Desk()
         desk.retaining = false
