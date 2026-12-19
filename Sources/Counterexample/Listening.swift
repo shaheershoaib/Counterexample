@@ -140,6 +140,31 @@ final class Listening: ObservableObject {
     private var engine: AVAudioEngine?
     var onTurn: ((AudioSource,String,Int?) -> Void)?
 
+    func configuration(_ selected: AudioSource) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.capturesAudio = true
+        config.captureMicrophone = selected == .both
+        config.excludesCurrentProcessAudio = true
+        config.sampleRate = 16000
+        config.channelCount = 1
+        config.width = 2
+        config.height = 2
+        config.minimumFrameInterval = CMTime(value:1,timescale:1)
+        return config
+    }
+
+    func receiver(_ selected: AudioSource, source: AudioSource) -> (String,Bool,Int?) -> Void {
+        let token = run
+        return { [weak self] words, final, voice in
+            guard let self, token == self.run else { return }
+            self.pending[source] = final ? nil : words
+            self.partial = selected.channels.compactMap { key in
+                self.pending[key].map { key.rawValue + " · " + $0 }
+            }.joined(separator:"\n")
+            if final && !words.isEmpty { self.onTurn?(source,words,voice) }
+        }
+    }
+
     func prepare(_ selected: AudioSource, modelURL: URL? = Bundle.main.url(forResource:"Speakers",withExtension:"mlmodelc")) async throws {
         let token = run
         guard await SpeechTranscriber.installedLocales.contains(where:{ $0.identifier.replacingOccurrences(of:"-",with:"_") == "en_US" }) else {
@@ -154,14 +179,7 @@ final class Listening: ObservableObject {
                 guard token == run else { throw CancellationError() }
             }
             if separate && speakers == nil { problem = "Speaker estimates unavailable. Showing the audio source instead." }
-            let lane = try await SpeechLane(speakers:speakers,update: { [weak self] words, final, voice in
-                guard let self, token == self.run else { return }
-                self.pending[source] = final ? nil : words
-                self.partial = selected.channels.compactMap { key in
-                    self.pending[key].map { key.rawValue + " · " + $0 }
-                }.joined(separator:"\n")
-                if final && !words.isEmpty { self.onTurn?(source,words,voice) }
-            },failure:{ [weak self] in
+            let lane = try await SpeechLane(speakers:speakers,update: receiver(selected,source:source),failure:{ [weak self] in
                 DispatchQueue.main.async {
                     guard let self, self.run == token else { return }
                     self.fail("Couldn’t transcribe \(source.rawValue). Check the device or try one audio source.")
@@ -202,15 +220,7 @@ final class Listening: ObservableObject {
                     let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
                     guard token == run else { return }
                     guard let display = content.displays.first else { return fail("No display for Mac audio.") }
-                    let config = SCStreamConfiguration()
-                    config.capturesAudio = true
-                    config.captureMicrophone = selected == .both
-                    config.excludesCurrentProcessAudio = true
-                    config.sampleRate = 16000
-                    config.channelCount = 1
-                    config.width = 2
-                    config.height = 2
-                    config.minimumFrameInterval = CMTime(value:1,timescale:1)
+                    let config = configuration(selected)
                     let sink = CaptureOutput(lanes) { [weak self] in
                         DispatchQueue.main.async {
                             guard let self, self.run == token else { return }

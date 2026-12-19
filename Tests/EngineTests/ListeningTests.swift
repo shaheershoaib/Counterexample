@@ -3,6 +3,38 @@ import XCTest
 @testable import Counterexample
 
 final class ListeningTests: XCTestCase {
+    @MainActor func testCaptureWiringAndStop() {
+        let desk = Desk()
+        let config = desk.audio.configuration(.both)
+        XCTAssertTrue(config.capturesAudio && config.captureMicrophone)
+        XCTAssertFalse(desk.audio.configuration(.system).captureMicrophone)
+        desk.holdContext = true
+        desk.routeAudio(.both)
+        let mac = desk.audio.receiver(.both,source:.system)
+        let mic = desk.audio.receiver(.both,source:.microphone)
+        mic("Which field is wrong?",true,nil)
+        XCTAssertNil(desk.meeting.cue)
+        mac("Which field is wrong?",true,0)
+        XCTAssertEqual(desk.meeting.cueTurn?.voice,1)
+        desk.assign(desk.current.id,turn:desk.meeting.turns[1].id,voice:nil)
+        mac("Another participant",true,7)
+        mac("Same person again",true,0)
+        mic("Final thought",false,nil)
+        mac("Last reply",false,nil)
+        XCTAssertTrue(desk.audio.partial.contains("Final thought"))
+        desk.audio.stop()
+        mac("Late result",true,0)
+        XCTAssertEqual(desk.meeting.turns.prefix(4).map(\.voice),[nil,nil,2,1])
+        XCTAssertEqual(desk.meeting.turns.first?.speaker,.you)
+        XCTAssertEqual(desk.meeting.turns[1].speaker,.others)
+        XCTAssertEqual(Set(desk.meeting.history.suffix(2)),["Final thought","Last reply"])
+        XCTAssertEqual(desk.meeting.turns.count,6)
+        desk.routeAudio(.microphone)
+        desk.audio.receiver(.microphone,source:.microphone)("In the room",true,0)
+        XCTAssertEqual(desk.meeting.turns.last?.speaker,.room)
+        XCTAssertEqual(desk.meeting.turns.last?.voice,3)
+    }
+
     @MainActor func testSelectionAndStop() {
         let desk = Desk()
         XCTAssertEqual(desk.input, .both)

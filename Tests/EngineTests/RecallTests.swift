@@ -13,6 +13,17 @@ final class RecallTests: XCTestCase {
         XCTAssertTrue(m.context.first?.hasPrefix("Speaker 2") == true)
     }
 
+    func testCommitmentAndCorrections() {
+        var prior = Conversation()
+        prior.project = "one"
+        prior.turns = [Turn("I’ll deliver the invoice export on Friday.",speaker:.you)]
+        let later = Date().addingTimeInterval(1)
+        let phrase = "The invoice export ships on Monday."
+        XCTAssertEqual(Recall([prior],scope:"one",before:later).suggest(phrase)?.kind,"Possible change")
+        prior.turns.append(Turn("We agreed the invoice export is due Monday.",speaker:.others))
+        XCTAssertEqual(Recall([prior],scope:"one",before:later).suggest(phrase)?.hits.first?.line,2)
+    }
+
     func testRecallGuardsAndResolution() throws {
         var prior = Conversation()
         prior.title = "Invoice review"

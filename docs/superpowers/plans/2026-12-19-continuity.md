@@ -7,4 +7,4 @@ Use Swift, SwiftUI and XCTest. Keep the archive independent from the transient 3
 - [x] Test attribution, commitments and reassessment in Meeting. Implement role-aware suggestions and history-based questions.
 - [x] Add searchable history, retention controls and meeting lifecycle updates to Desk. Test transitions, corrections, privacy and recall in a second meeting.
 - [x] Test two returning remote voices in a single stream. Bundle a local diarizer and add meeting-specific naming and correction.
-- [ ] Build the signed release, run the tests, check the menu bar app and verify the private pull request.
+- [x] Build the signed release, run the tests, check the menu bar app and verify the private pull request.

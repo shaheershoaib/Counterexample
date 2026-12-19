@@ -152,8 +152,12 @@ private struct MeetingBar: View {
             }
             if !desk.historyError.isEmpty { Text(desk.historyError).font(.callout).foregroundStyle(.red) }
             if !desk.ended && desk.meeting.replayPosition == 0 {
-                Toggle("Save history on this Mac",isOn:$desk.retaining)
-                    .disabled(!desk.meeting.turns.isEmpty).font(.caption)
+                if desk.meeting.turns.isEmpty {
+                    Toggle("Save history on this Mac",isOn:$desk.retaining).font(.caption)
+                } else if !desk.retaining || desk.historyError.isEmpty {
+                    Label(desk.retaining ? "Saving to History" : "History off for this meeting",
+                          systemImage:desk.retaining ? "lock" : "eye.slash").font(.caption).foregroundStyle(.secondary)
+                }
             }
             if !desk.feedback.isEmpty { Text(desk.feedback).font(.caption).foregroundStyle(.secondary) }
         }.padding(.horizontal,18).padding(.vertical,10)

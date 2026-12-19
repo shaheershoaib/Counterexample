@@ -67,7 +67,10 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(next.meeting.cue?.kind,"Possible change")
         next.deleteMeeting(id)
         XCTAssertTrue(next.meeting.cue?.hits.isEmpty ?? true)
+        next.hear("One more thing.",speaker:.others,voice:1)
+        next.rename(next.current.id,voice:1,name:"Alex")
         next.deleteMeeting(next.current.id)
+        XCTAssertEqual(next.current.names[1],"Alex")
         next.hear("Do not recreate the deleted meeting")
         XCTAssertTrue(try store.load().isEmpty)
     }
@@ -95,6 +98,40 @@ final class DeskTests: XCTestCase {
         next.reset()
         next.selectEvent(Appointment(title:"Atlas Studio internal",start:Date(),end:Date().addingTimeInterval(500),notes:""))
         XCTAssertEqual(next.current.project,"custom:atlas studio")
+    }
+
+    @MainActor func testRelatedProjectNamesStayDistinct() {
+        let desk = Desk()
+        desk.projects = ["Atlas","Atlas-Studio"]
+        XCTAssertNil(desk.match("Atlas review"))
+        XCTAssertEqual(desk.match("Atlas Studio review"),"Atlas-Studio")
+        let prefix = String(repeating:"x",count:80)
+        XCTAssertNotEqual(Desk.localScope(prefix+"a"),Desk.localScope(prefix+"b"))
+    }
+
+    @MainActor func testNoVoiceIDReuseAfterCorrection() {
+        let desk = Desk()
+        desk.hear("First person",speaker:.others,voice:1)
+        desk.assign(desk.current.id,turn:desk.meeting.turns[0].id,voice:nil)
+        XCTAssertEqual(desk.nextVoice,2)
+        desk.reset()
+        XCTAssertEqual(desk.nextVoice,1)
+    }
+
+    @MainActor func testLocalMatchPreservesNotesAndRejectsAmbiguousStem() {
+        let desk = Desk()
+        var record = Conversation()
+        record.project = "custom:atlas"
+        desk.records = [record]
+        desk.projects = ["Atlas-os","Atlas-studio"]
+        desk.manualSources = [("Guide","Check the existing manual guide.")]
+        XCTAssertTrue(desk.linkLocalMatch("Atlas OS demo"))
+        XCTAssertNil(desk.current.project)
+        XCTAssertEqual(desk.manualSources.first?.0,"Guide")
+        desk.projects = []
+        XCTAssertTrue(desk.linkLocalMatch("Atlas weekly meeting"))
+        XCTAssertEqual(desk.current.project,record.project)
+        XCTAssertEqual(desk.manualSources.first?.0,"Guide")
     }
 
     @MainActor func testTransferDuringSheetSuspendsPreviousMeeting() {

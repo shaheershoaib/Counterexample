@@ -4,7 +4,7 @@ import Foundation
 
 extension Desk {
     static func localScope(_ name: String) -> String {
-        "custom:" + name.split(whereSeparator:\.isWhitespace).joined(separator:" ").lowercased().prefix(80)
+        "custom:" + name.split(whereSeparator:\.isWhitespace).joined(separator:" ").lowercased()
     }
 
     var customProjects: [String] {
@@ -25,7 +25,7 @@ extension Desk {
 
     func move(_ id: UUID, to scope: String?) {
         if id == current.id {
-            clearSources()
+            clearSources(keepManual:true)
             current.project = scope
             contextNote = scope == nil ? "Local history unlinked" : "Using local meeting history"
             recallEnabled = scope != nil && !ended
@@ -46,7 +46,8 @@ extension Desk {
         }
         guard !matches.isEmpty else { return false }
         if matches.count == 1, let match = matches.first,
-           MeetingContext.identifiers(in:title,projects:projects).subtracting([MeetingContext.key(for:match) ?? ""]).isEmpty {
+           MeetingContext.key(for:match) != nil,
+           MeetingContext.identifiers(in:title,projects:projects).isEmpty {
             setLocalProject(match)
         } else {
             move(current.id,to:nil)
@@ -206,7 +207,9 @@ extension Desk {
     func match(_ title: String) -> String? {
         if let project = MeetingContext.match(title,projects:projects) { return project }
         let keys = Set(projects.compactMap(MeetingContext.key))
-        return MeetingContext.match(title,projects:Array(keys))
+        guard let stem = MeetingContext.match(title,projects:Array(keys)),
+              !projects.contains(where:{ $0.lowercased() == stem }) else { return nil }
+        return stem
     }
 
     func inferProject(from text: String) {

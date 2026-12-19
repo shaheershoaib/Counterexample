@@ -11,6 +11,7 @@ final class Desk: ObservableObject {
     @Published var historyError = ""
     var store: HistoryStore?
     var recallEnabled = false
+    private(set) var nextVoice = 1
     @Published var meeting = Meeting()
     @Published var example = false
     @Published var paused = false
@@ -71,6 +72,7 @@ final class Desk: ObservableObject {
     func reset(sample: Bool = false, switching: Bool = false) {
         audio.stop()
         current = Conversation()
+        nextVoice = 1
         recallEnabled = false
         retaining = true
         if !switching { detector.ignoreCurrent() }
@@ -117,6 +119,7 @@ final class Desk: ObservableObject {
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         if meeting.turns.isEmpty && client == nil { callStart = Date() }
         let old = meeting.cue?.id
+        if let voice { nextVoice = max(nextVoice,voice + 1) }
         meeting.hear(text,force:force,speaker:speaker,voice:voice)
         if retaining && !example, let turn = meeting.turns.last {
             if current.turns.isEmpty { current.started = callStart }
@@ -174,14 +177,17 @@ final class Desk: ObservableObject {
     func begin() {
         if example || ended || meeting.replayPosition > 0 { reset() }
         modal = nil
-        let selected = input
+        routeAudio(input)
+        audio.start(input)
+    }
+
+    func routeAudio(_ selected: AudioSource) {
         var mapping: [Int:Int] = [:]
         audio.onTurn = { [weak self] source,text,slot in
             guard let self else { return }
             if let slot, mapping[slot] == nil { mapping[slot] = self.nextVoice }
             self.hear(text,speaker:source == .system ? .others : selected == .both ? .you : .room,voice:slot.flatMap { mapping[$0] })
         }
-        audio.start(input)
     }
 
     func openHistory(_ archive: HistoryStore) {
@@ -226,10 +232,6 @@ final class Desk: ObservableObject {
         checkpoint()
     }
 
-    var nextVoice: Int {
-        max(current.voices.max() ?? 0,meeting.turns.compactMap(\.voice).max() ?? 0) + 1
-    }
-
     func rename(_ id: UUID, voice: Int, name: String) {
         let clean = String(name.split(whereSeparator:\.isWhitespace).joined(separator:" ").prefix(48))
         if id == current.id {
@@ -245,6 +247,7 @@ final class Desk: ObservableObject {
 
     func assign(_ id: UUID, turn: UUID, voice: Int?) {
         if id == current.id {
+            if let voice { nextVoice = max(nextVoice,voice + 1) }
             meeting.assign(turn,voice:voice)
             if let i = current.turns.firstIndex(where:{ $0.id == turn }) { current.turns[i].voice = voice }
             checkpoint()
@@ -266,7 +269,6 @@ final class Desk: ObservableObject {
                 current.turns = []
                 current.questions = []
                 current.saved = []
-                current.names = [:]
             }
             updateRecall()
         } catch { historyError = "Couldn’t delete this meeting." }
@@ -385,12 +387,15 @@ final class Desk: ObservableObject {
         if meeting.cue != nil { meeting.reconsider(); refresh() }
     }
 
-    func clearSources() {
+    func clearSources(keepManual: Bool = false) {
         cancelLookups()
-        importer?.cancel()
-        session = UUID()
+        if !keepManual {
+            importer?.cancel()
+            session = UUID()
+            manualSources = []
+        }
         project = nil
-        manualSources = []
+        meeting.coach = Coach()
         foundSources = []
         feedback = ""
         contextNote = "Automatic sources off for this meeting"

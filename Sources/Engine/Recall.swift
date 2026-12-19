@@ -27,7 +27,7 @@ public struct Recall {
                 let text = turn.text.lowercased()
                 let open = ["unresolved","not resolved","not decided","still need","pending","blocked","open question"].contains(where:text.contains)
                 let closed = !open && ["resolved","fixed","signed off","settled"].contains(where:text.contains)
-                let decided = !text.hasSuffix("?") && ["we agreed","we decided","confirmed","we will ","we'll ","we’ll ","must ","we chose","we promised"].contains(where:text.contains)
+                let decided = !text.hasSuffix("?") && ["we agreed","we decided","confirmed","i'll ","i’ll ","i will ","we will ","we'll ","we’ll ","must ","we chose","we promised"].contains(where:text.contains)
                 guard open || closed || decided else { continue }
                 let topic = Self.topic(text)
                 guard topic.count >= 2 else { continue }

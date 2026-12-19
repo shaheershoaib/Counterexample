@@ -22,6 +22,7 @@ struct HistoryView: View {
             if matches.isEmpty {
                 ContentUnavailableView(query.isEmpty ? "No meetings yet" : "No matches",systemImage:"clock",
                     description:Text(query.isEmpty ? "Enable saving before a meeting to keep an encrypted transcript and questions on this Mac." : "Try another word or a project name."))
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 HStack(alignment:.top,spacing:16) {
                     List(matches,selection:$selected) { record in
@@ -62,18 +63,23 @@ struct HistoryView: View {
                     .disabled(project.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
             Divider()
+            let turns = record.turns.filter { $0.text.localizedCaseInsensitiveContains(query) || $0.label(record.names).localizedCaseInsensitiveContains(query) }
+            let questions = record.questions.filter { $0.localizedCaseInsensitiveContains(query) }
+            let filter = !query.isEmpty && (!turns.isEmpty || !questions.isEmpty)
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:12) {
-                    if !record.questions.isEmpty {
+                    if filter ? !questions.isEmpty : !record.questions.isEmpty {
                         Text("Questions").font(.headline)
-                        ForEach(record.questions,id:\.self) { question in
+                        ForEach(filter ? questions : record.questions,id:\.self) { question in
                             Label(question,systemImage:record.saved.contains(question) ? "bookmark.fill" : "questionmark.circle")
                                 .textSelection(.enabled)
                         }
                     }
-                    Text("Transcript").font(.headline)
-                    ForEach(record.turns) { turn in
-                        TranscriptLine(desk:desk,record:record,turn:turn)
+                    if !filter || !turns.isEmpty {
+                        Text(filter ? "Matching lines" : "Transcript").font(.headline)
+                        ForEach(filter ? turns : record.turns) { turn in
+                            TranscriptLine(desk:desk,record:record,turn:turn)
+                        }
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
