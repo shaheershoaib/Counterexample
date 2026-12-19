@@ -135,7 +135,13 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertFalse(docs.contains { $0.1.contains("other.tsx") })
         let missing = await WorkEvidence.inspect(root:root,claim:title.replacingOccurrences(of:"Sam:",with:"Pat:"),project:nil,repositories:repos)
         XCTAssertTrue(missing.isEmpty)
+        for label in ["Sam Grey","Al"] {
+            let other = await WorkEvidence.inspect(root:root,claim:"\(label): I updated the Orchid UI with Dana.",project:nil,repositories:repos)
+            XCTAssertTrue(other.isEmpty,label)
+        }
         try fixture(repos[2],files:["prototype/more.tsx":""],author:"Sam Grey")
+        let exact = await WorkEvidence.inspect(root:root,claim:"Sam Green: I updated the Orchid UI with Dana.",project:nil,repositories:repos)
+        XCTAssertTrue(exact.first?.1.contains("forms.tsx") == true)
         let ambiguous = await WorkEvidence.inspect(root:root,claim:title,project:nil,repositories:repos)
         XCTAssertTrue(ambiguous.isEmpty)
     }

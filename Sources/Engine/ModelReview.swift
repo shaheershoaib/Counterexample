@@ -172,18 +172,19 @@ public struct ModelReview {
     public static func assessment(_ text: String, citations: Set<String>, work: Set<String>) throws -> String {
         guard text.count <= 900 else { throw Failure.tooLong }
         guard shareable(text) else { throw Failure.sensitive }
-        var lines = separateLabels(text).split(whereSeparator:\.isNewline).map {
+        let lines = separateLabels(text).split(whereSeparator:\.isNewline).map {
             $0.trimmingCharacters(in:.whitespaces)
         }.filter { !$0.isEmpty }
+        var judgment = lines.joined(separator:" ")
         var question: String?
-        if let last = lines.last, last.contains("?") {
-            lines.removeLast()
-            let split = last.matches(of:#/[.!]\s+/#).last?.range.upperBound ?? last.startIndex
-            if split > last.startIndex { lines.append(String(last[..<split]).trimmingCharacters(in:.whitespaces)) }
-            let phrase = String(last[split...]).replacing(#/^(?i:question|ask next|ask):\s*/#,with:"")
+        if judgment.contains("?") {
+            // A trailing reference belongs to the preceding sentence, even across a line break.
+            let boundary = judgment.matches(of:#/[.!](?:\s+\[[^\]]{1,98}\])*\s+/#).last?.range.upperBound
+            let split = boundary ?? judgment.index(judgment.endIndex,offsetBy:-(lines.last?.count ?? 0))
+            let phrase = String(judgment[split...]).replacing(#/^(?i:question|ask next|ask):\s*/#,with:"")
+            judgment = String(judgment[..<split]).trimmingCharacters(in:.whitespaces)
             if let clean = OnDevice.clean(phrase), Coach.natural(clean), !clean.contains("[") { question = clean }
         }
-        let judgment = lines.joined(separator:" ")
         guard !judgment.isEmpty, !judgment.contains("?") else { throw Failure.noJudgment }
         let labels = Set(judgment.matches(of:#/\[[^\]\n]+\]/#).map { String($0.0) })
         guard labels.isSubset(of:citations.union(work)) else { throw Failure.unsupported }

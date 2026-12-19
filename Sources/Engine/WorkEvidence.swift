@@ -37,8 +37,8 @@ public enum WorkEvidence {
             // The remote catalog can be missing or partial. A named local family still limits author matches.
             let families = MeetingContext.identifiers(in:input,projects:folders)
             guard project != nil || families.count <= 1 else { return [] }
-            let speaker = input.firstMatch(of:#/^(?i:([\p{L}'-]{3,40})(?: [\p{L}'-]{2,40})?):\s*(?i:it took me\b|i\b|i['’]ve\b|my\b|we\b)/#)?.1.lowercased()
-            let authors = speaker.map { Set([$0]) } ?? words
+            let speaker = input.firstMatch(of:#/^([\p{L} .'-]{1,60}):\s*(?i:it took me\b|i\b|my\b|we\b)/#)?.1
+                .trimmingCharacters(in:.whitespaces).lowercased()
             let names = folders.filter { name in
                 if project == nil, let family = families.first, MeetingContext.key(for:name) != family { return false }
                 let matches = catalog.filter { $0.lowercased().split(separator:"/").last.map(String.init) == name.lowercased() }
@@ -64,7 +64,8 @@ public enum WorkEvidence {
                           fields[1].wholeMatch(of:#/\d{4}-\d{2}-\d{2}/#) != nil,
                           fields[2].wholeMatch(of:#/[\p{L} .'-]{3,60}/#) != nil,
                           let first = fields[2].lowercased().split(separator:" ").first, first.count >= 3,
-                          authors.contains(String(first)), !["the","app","team","user","demo","test","support","admin","build","dev","bot","will","may","can"].contains(String(first))
+                          speaker.map({ $0 == first || $0 == fields[2].lowercased() }) ?? words.contains(String(first)),
+                          !["the","app","team","user","demo","test","support","admin","build","dev","bot","will","may","can"].contains(String(first))
                     else { continue }
                     matches += 1
                     guard matches <= 6 else { break }

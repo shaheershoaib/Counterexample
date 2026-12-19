@@ -303,6 +303,18 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testTrailingCitationAndWrappedQuestionKeepTheirBoundaries() throws {
+        let question = "Does the live route support updates from a customer?"
+        let wrapped = question.replacingOccurrences(of:"support updates",with:"support\nupdates")
+        for judgment in ["This is a mock API. [R1]", "This is a mock API [R1]."] {
+            for split in [" ", "\n", "\nQuestion: "] {
+                let result = try ModelReview.assessment(judgment + split + wrapped,citations:[],work:["[R1]"])
+                XCTAssertEqual(result,judgment + "\n" + question)
+            }
+        }
+        XCTAssertThrowsError(try ModelReview.assessment("This is a mock API. [R9] " + question,citations:[],work:["[R1]"]))
+    }
+
     func testSingleLineQuestionAndSearchFailureAreDistinguishable() async throws {
         let desk = desk(), run = desk.models.checkRun
         run.perform = { _,_,_,_ in "The change only exercises the demo [R1]. Does the app already return these records?" }
