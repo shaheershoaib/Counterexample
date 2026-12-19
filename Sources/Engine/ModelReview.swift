@@ -175,14 +175,16 @@ public struct ModelReview {
         let lines = separateLabels(text).split(whereSeparator:\.isNewline).map {
             $0.trimmingCharacters(in:.whitespaces)
         }.filter { !$0.isEmpty }
+        let reply = lines.joined(separator:"\n")
         var judgment = lines.joined(separator:" ")
         var question: String?
-        if judgment.contains("?") {
-            // A trailing reference belongs to the preceding sentence, even across a line break.
-            let boundary = judgment.matches(of:#/[.!](?:\s+\[[^\]]{1,98}\])*\s+/#).last?.range.upperBound
-            let split = boundary ?? judgment.index(judgment.endIndex,offsetBy:-(lines.last?.count ?? 0))
-            let phrase = String(judgment[split...]).replacing(#/^(?i:question|ask next|ask):\s*/#,with:"")
-            judgment = String(judgment[..<split]).trimmingCharacters(in:.whitespaces)
+        if lines.last?.contains("?") == true {
+            // Keep line breaks until we have identified the question. A final citation
+            // can end a sentence on its own, or follow its punctuation.
+            let starts = reply.matches(of:#/(?:[.!\]]\s+(?=\p{Lu})|\n(?=\p{Lu}\p{Ll}))/#)
+            let split = starts.last?.range.upperBound ?? reply.lastIndex(of:"\n").map { reply.index(after:$0) } ?? reply.startIndex
+            let phrase = String(reply[split...]).replacing("\n",with:" ").replacing(#/^(?i:question|ask next|ask):\s*/#,with:"")
+            judgment = String(reply[..<split]).replacing("\n",with:" ").trimmingCharacters(in:.whitespaces)
             if let clean = OnDevice.clean(phrase), Coach.natural(clean), !clean.contains("[") { question = clean }
         }
         guard !judgment.isEmpty, !judgment.contains("?") else { throw Failure.noJudgment }

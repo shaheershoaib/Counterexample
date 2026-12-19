@@ -306,11 +306,17 @@ final class InvestigationFlowTests: XCTestCase {
     func testTrailingCitationAndWrappedQuestionKeepTheirBoundaries() throws {
         let question = "Does the live route support updates from a customer?"
         let wrapped = question.replacingOccurrences(of:"support updates",with:"support\nupdates")
-        for judgment in ["This is a mock API. [R1]", "This is a mock API [R1]."] {
+        for judgment in ["This is a mock API. [R1]", "This is a mock API [R1].",
+                         "This was a prototype. The server may differ [R1]"] {
             for split in [" ", "\n", "\nQuestion: "] {
                 let result = try ModelReview.assessment(judgment + split + wrapped,citations:[],work:["[R1]"])
                 XCTAssertEqual(result,judgment + "\n" + question)
             }
+        }
+        XCTAssertEqual(try ModelReview.assessment("Mock data [R1]. Does the\nAPI exist yet?",citations:[],work:["[R1]"]),"Mock data [R1].\nDoes the API exist yet?")
+        for question in ["Which screens work today?", "Do you mean e.g. signed-in accounts?"] {
+            let judgment = "This was a prototype. The server may differ [R1]"
+            XCTAssertEqual(try ModelReview.assessment(judgment + "\n" + question,citations:[],work:["[R1]"]),judgment + "\n" + question)
         }
         XCTAssertThrowsError(try ModelReview.assessment("This is a mock API. [R9] " + question,citations:[],work:["[R1]"]))
     }
