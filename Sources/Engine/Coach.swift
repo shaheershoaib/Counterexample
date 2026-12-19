@@ -18,7 +18,7 @@ public struct Cue: Identifiable {
 
     public var rationale: String? {
         guard kind == "Prototype estimate" else { return nil }
-        return "The timing covers what worked in the demo. Connecting real data, changing who can make edits or fixing a failed release check could add time."
+        return "The prototype alone does not establish the work needed for a production release."
     }
 
     public var assumption: String {
@@ -156,7 +156,7 @@ public struct Coach {
     public static func natural(_ question: String) -> Bool {
         let text = question.lowercased()
         return question.split(whereSeparator:\.isWhitespace).count <= 24 &&
-            !["endpoint","concrete test","production save","validate one","save path","partly completed run","what prevents a duplicate","integration risk"].contains(where:text.contains)
+            !["concrete test","production save","validate one","save path","partly completed run","what prevents a duplicate","integration risk"].contains(where:text.contains)
     }
 
     static func uncertain(_ text: String) -> Bool {
@@ -260,7 +260,7 @@ public struct Coach {
         let moving = has("move ","moved ","moving ","migrat","switch ","transfer ","cutover","porting ")
         if prototype && estimate {
             kind = "Prototype estimate"
-            question = "What could a customer actually do at the end of that time?"
+            question = "Which changes were only visual and which depended on the real app?"
         } else if moving && has("cloudflare","railway","vercel","hosting","frontend","backend","infrastructure","deployments") {
             kind = "Hosting migration"
             question = "What do we expect to save by moving, once we include the work to switch over?"
@@ -302,7 +302,7 @@ public struct Coach {
         } else { return nil }
         let hits = rank(input,prior:prior,prototype:kind == "Prototype estimate")
         if kind == "Prototype estimate", hits.contains(where:{ $0.text.contains(#/(?i)\b(fixtures?|mock(ed)?|sample records?)\b/#) }) {
-            return Cue(kind:kind,question:"In that time, could a customer save changes to real records or only work with sample records?",hits:hits,trigger:input)
+            return Cue(kind:kind,question:"Could the prototype save changes to real records or only work with sample records?",hits:hits,trigger:input)
         }
         return Cue(kind: kind, question: question, hits: hits, trigger: input)
     }

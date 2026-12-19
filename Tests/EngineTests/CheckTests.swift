@@ -113,6 +113,7 @@ final class CheckTests: XCTestCase {
 
     @MainActor func testMigrationJudgmentDoesNotOutliveTheClaim() async {
         let desk = Desk()
+        desk.models.provider = .apple
         let check = desk.check
         check.inventory = { discovery in
             await DeploymentInventory.read(discovery.providers,query:discovery,run:DeploymentInventoryTests.fixture)
@@ -135,6 +136,7 @@ final class CheckTests: XCTestCase {
     @MainActor func testOnDeviceMigrationJudgmentWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
         let desk = Desk()
+        desk.models.provider = .apple
         let check = desk.check
         check.inventory = { discovery in
             await DeploymentInventory.read(discovery.providers,query:discovery,run:DeploymentInventoryTests.fixture)
@@ -247,6 +249,7 @@ final class CheckTests: XCTestCase {
     @MainActor func testOnDeviceCheckWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
         let desk = Desk()
+        desk.models.provider = .apple
         desk.check.analyze("Every refund is approved automatically.",desk:desk)
         for _ in 0..<240 where desk.check.thinking { try await Task.sleep(for:.milliseconds(50)) }
         print("FIXTURE Check",desk.check.assumption,desk.check.question)

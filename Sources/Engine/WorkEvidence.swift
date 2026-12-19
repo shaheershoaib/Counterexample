@@ -1,0 +1,235 @@
+import Darwin
+import Foundation
+import OSLog
+
+/// Local tracking refs are snapshots. Neither timestamps nor workflow definitions prove delivery.
+public enum WorkEvidence {
+    private struct Change {
+        let name: String
+        let author: String
+        let date: String
+        let sha: String
+        let files: [String]
+    }
+
+    public static func inspect(root: URL, claim: String, project: String?, repositories: [String]) async -> [(String,String)] {
+        let worker = Task.detached(priority:.userInitiated) {
+            let start = DispatchTime.now()
+            let lookup = Lookup(root:root,deadline:start + .seconds(3))
+            let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
+            let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
+            Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
+            return Task.isCancelled ? [] : docs
+        }
+        return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
+    }
+
+    private struct Lookup {
+        let root: URL
+        let deadline: DispatchTime
+        var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
+
+        func evidence(_ input: String, project: String?, catalog: [String]) -> [(String,String)] {
+            guard active, root.isFileURL else { return [] }
+            let words = Set(input.lowercased().split { !$0.isLetter }.map(String.init))
+            let names = MeetingContext.projects(root:root).filter { name in
+                let matches = catalog.filter { $0.lowercased().split(separator:"/").last.map(String.init) == name.lowercased() }
+                guard active, name.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/#) != nil,
+                      catalog.isEmpty || matches.count == 1,
+                      !name.contains(#/(?i)\b(?:archive[d]?|backup|copy|old|worktree[s]?)\b/#),
+                      MeetingContext.excerpt(name) == name,
+                      safeRepository(name),
+                      let origin = MeetingContext.repositories([name],root:root).first?.lowercased(),
+                      origin.split(separator:"/").last.map(String.init) == name.lowercased() else { return false }
+                return catalog.isEmpty || matches.first?.lowercased() == origin
+            }
+            guard names.count <= 12, active else { return [] }
+            let candidates = names.filter { name in project.map { $0.lowercased() == name.lowercased() } ?? true }
+            var changes: [Change] = []
+            for name in candidates {
+                guard let log = git(name,["log","--no-merges","-512","--no-show-signature","--no-notes","--no-decorate",
+                    "--no-color","--format=%H%x09%as%x09%an","refs/remotes/origin/HEAD","--"]) else { continue }
+                var matches = 0
+                for row in log.split(separator:"\n") {
+                    let fields = row.split(separator:"\t").map(String.init)
+                    guard fields.count == 3, fields[0].wholeMatch(of:#/[0-9a-f]{40}/#) != nil,
+                          fields[1].wholeMatch(of:#/\d{4}-\d{2}-\d{2}/#) != nil,
+                          fields[2].wholeMatch(of:#/[\p{L} .'-]{3,60}/#) != nil,
+                          let first = fields[2].lowercased().split(separator:" ").first, first.count >= 3,
+                          words.contains(String(first)), !["the","app","team","user","demo","test","support","admin","build","dev","bot","will","may","can"].contains(String(first))
+                    else { continue }
+                    matches += 1
+                    guard matches <= 6 else { break }
+                    guard let paths = git(name,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
+                            "--no-textconv","--name-only","--diff-filter=AM",fields[0],"--"]) else { continue }
+                    let ui = paths.split(separator:"\n").map(String.init).filter { path in
+                        path.contains(#/(?i)\.(tsx|jsx|vue|svelte|css|scss|html|swift|dart)$/#) && safePath(path) &&
+                        (words.isDisjoint(with:["prototype","mockup","demo"]) || (name + "/" + path).contains(#/(?i)\b(prototype|demo|mockup|studio)\b/#))
+                    }
+                    if !ui.isEmpty {
+                        changes.append(Change(name:name,author:fields[2],date:fields[1],sha:fields[0],files:ui))
+                    }
+                }
+            }
+            guard active, let first = changes.first, changes.allSatisfy({ $0.name == first.name && $0.author == first.author }),
+                  let files = tree(first.name,first.sha) else { return [] }
+            var result: [(String,String)] = []
+            for change in changes.prefix(2) {
+                let paths = change.files.prefix(2).joined(separator:", ")
+                let matched = change.author.split(separator:" ").first ?? ""
+                result.append(("Git \(change.name) @ \(change.sha.prefix(8))",
+                               "\(change.date) author match \(matched) changed UI files including \(paths). Sample only. Effort unknown."))
+            }
+            let source = "\(first.name) @ \(first.sha.prefix(8))"
+            if let api = apiEvidence(first,tree:files) { result.append(("API \(source)",api)) }
+            let workflows = files.filter { $0.hasPrefix(".github/workflows/") && $0.contains(#/(?i)(?:check|ci|build|deploy)[^/]*\.ya?ml$/#) }
+            if let check = workflows.first(where:{ !$0.contains("deploy") }) {
+                let content = git(first.name,["cat-file","blob",first.sha + ":" + check]) ?? ""
+                let commands = ["npm run check","npm run build","npm test","npm run test"].filter { content.contains("run: " + $0) }
+                let paths = ([check] + workflows.filter { $0.contains("deploy") }.prefix(1)).joined(separator:", ")
+                let detail = commands.isEmpty ? "" : " Defines " + commands.joined(separator:", ") + "."
+                result.append(("Workflows \(source)","\(paths).\(detail) Runs and deployment unverified."))
+            }
+            let topics = Set(first.files.prefix(3).flatMap { terms($0) })
+            if let key = MeetingContext.key(for:first.name), !topics.isEmpty {
+                for other in names where other != first.name && MeetingContext.key(for:other) == key && result.count < 6 {
+                    if let related = relatedEvidence(other,topics:topics) { result.append(related) }
+                }
+            }
+            return active ? result : []
+        }
+
+        func apiEvidence(_ change: Change, tree: [String]) -> String? {
+            for path in change.files.prefix(2) {
+                guard let component = git(change.name,["cat-file","blob",change.sha + ":" + path]),
+                      let link = component.firstMatch(of:#/from\s*['"]@/([a-zA-Z0-9_/-]*api/[a-zA-Z0-9_/-]+)['"]/#) else { continue }
+                let suffix = "/" + link.1 + ".ts"
+                let clients = tree.filter { $0.hasSuffix(suffix) || $0 == suffix.dropFirst() }
+                guard clients.count == 1, let client = clients.first,
+                      let text = git(change.name,["cat-file","blob",change.sha + ":" + client]) else { continue }
+                let header = text.prefix(1200).lowercased().replacingOccurrences(of:#"[\s*]+"#,with:" ",options:.regularExpression)
+                var facts = ["UI references \(client)"]
+                if header.contains(#/\b(prototype fakes?|mock (responses?|data)|fake routes?|fixture data)\b/#) { facts.append("fake or mock API data") }
+                if header.contains("viewing as") && header.contains("role") { facts.append("simulated role selection") }
+                if header.contains("signed-in") && header.contains("permissions") {
+                    facts.append(header.contains("real app uses") ? "real app uses signed-in permissions" : "signed-in permissions")
+                }
+                return facts[0] + "." + (facts.count > 1 ? " Header mentions " + facts.dropFirst().joined(separator:", ") + ". Runtime unverified." : "")
+            }
+            return nil
+        }
+
+        func terms(_ path: String) -> [String] {
+            let generic = ["prototype","components","component","features","dashboard","pages","index","layout","client","overlay","build","redesign","styles","tests","views","common"]
+            return path.lowercased().split { !$0.isLetter }.compactMap { word in
+                guard word.count >= 5, !generic.contains(String(word)) else { return nil }
+                return String(word)
+            }
+        }
+
+        func relatedEvidence(_ name: String, topics: Set<String>) -> (String,String)? {
+            guard let output = git(name,["rev-parse","--verify","refs/remotes/origin/HEAD^{commit}"]),
+                  let sha = output.split(separator:"\n").first.map(String.init), sha.wholeMatch(of:#/[a-f0-9]{40}/#) != nil,
+                  let files = tree(name,sha) else { return nil }
+            let related = topics.union(topics.map { $0.hasSuffix("s") ? String($0.dropLast()) : $0 + "s" })
+            let relevant = files.filter { path in
+                (path.contains("/api/") || path.contains("views") || path.contains("test")) && !related.isDisjoint(with:terms(path))
+            }.sorted {
+                (topics.isDisjoint(with:terms($0)) ? 1 : 0,$0.count) < (topics.isDisjoint(with:terms($1)) ? 1 : 0,$1.count)
+            }
+            guard let endpoint = relevant.first(where:{ !$0.contains("test") && $0.contains(#/(/api/.*/route\.|/views[^/]*\.py$)/#) }) else { return nil }
+            var evidence = [endpoint]
+            if let test = relevant.first(where:{ $0.contains("test") }) { evidence.append(test) }
+            evidence += files.filter { $0.contains(#/^\.github/workflows/(ci|deploy[^/]*)\.ya?ml$/#) }.prefix(2)
+            let source = git(name,["cat-file","blob",sha + ":" + endpoint]) ?? ""
+            let header = String(source.prefix(800))
+            var detail = ""
+            if let route = header.firstMatch(of:#/\b(GET|POST|PUT|PATCH|DELETE) (\/api\/[a-zA-Z_-]{2,40}\/)/#) {
+                detail += " Header mentions \(route.0)."
+            } else if let method = header.firstMatch(of:#/export (?:async )?function (GET|POST|PUT|PATCH|DELETE)\(/#),
+                      let path = header.firstMatch(of:#/path:\s*[\x60'"](\/api\/[a-zA-Z_-]{2,40}\/)/#) {
+                detail += " \(method.1) \(path.1)."
+            }
+            if header.localizedCaseInsensitiveContains("dropdown") { detail += " Header describes a dropdown." }
+            if header.localizedCaseInsensitiveContains("read-only") { detail += " Header says read-only." }
+            return ("Related \(name) @ \(sha.prefix(8))","Existing paths: \(evidence.joined(separator:", ")).\(detail) Similar names only. Feature parity and runs unknown.")
+        }
+
+        func tree(_ name: String, _ sha: String) -> [String]? {
+            git(name,["ls-tree","-r","--format=%(objectmode)%x09%(path)",sha,"--"])?.split(separator:"\n").compactMap {
+                guard $0.hasPrefix("100644\t") || $0.hasPrefix("100755\t") else { return nil }
+                let path = String($0.dropFirst(7))
+                return safePath(path) ? path : nil
+            }
+        }
+
+        func safePath(_ path: String) -> Bool {
+            path.utf8.count <= 170 && path.wholeMatch(of:#/[a-zA-Z0-9._/()\[\]-]+/#) != nil &&
+            !path.contains(#/(?i)\.\.|secret|password|credential|\.env|api[_-]?key|token|private|bearer|gh[pousr]_|sk-|[a-z0-9_-]{40,}/#)
+        }
+
+        func safeRepository(_ name: String) -> Bool {
+            let dir = root.appendingPathComponent(name).appendingPathComponent(".git")
+            for part in ["","objects","objects/info","objects/pack","refs","refs/remotes","refs/remotes/origin"] {
+                let fd = open(dir.appendingPathComponent(part).path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+                guard fd >= 0 else { return false }
+                close(fd)
+            }
+            var info = stat()
+            for part in ["commondir","objects/info/alternates","objects/info/http-alternates","config.worktree"] {
+                guard lstat(dir.appendingPathComponent(part).path,&info) != 0, errno == ENOENT else { return false }
+            }
+            func metadata(_ path: String, limit: Int) -> String? {
+                let fd = open(dir.appendingPathComponent(path).path,O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { return nil }
+                defer { close(fd) }
+                guard fstat(fd,&info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+                      info.st_size <= limit, let data = try? FileHandle(fileDescriptor:fd,closeOnDealloc:false).read(upToCount:limit)
+                else { return nil }
+                return String(data:data,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+            guard let config = metadata("config",limit:128_000),
+                  !config.contains(#/(?im)\[\s*include|^\s*worktree\s*=/#),
+                  let head = metadata("refs/remotes/origin/HEAD",limit:256),
+                  let branch = head.wholeMatch(of:#/ref: (refs/remotes/origin/[A-Za-z0-9][A-Za-z0-9._-]*)/#)
+            else { return false }
+            for part in ["HEAD","packed-refs",String(branch.1)] {
+                if lstat(dir.appendingPathComponent(part).path,&info) == 0, info.st_mode & S_IFMT != S_IFREG { return false }
+            }
+            if let sha = metadata(String(branch.1),limit:128), sha.wholeMatch(of:#/[a-f0-9]{40}/#) == nil { return false }
+            return true
+        }
+
+        // Read only committed objects. No checkout, shell, credential helpers, hooks, external diff or lazy fetch.
+        func git(_ name: String, _ arguments: [String]) -> String? {
+            guard active else { return nil }
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath:"/usr/bin/git")
+            process.currentDirectoryURL = root
+            process.environment = ["PATH":"/usr/bin:/bin","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null",
+                "GIT_ALLOW_PROTOCOL":"","GIT_TERMINAL_PROMPT":"0","GIT_ATTR_NOSYSTEM":"1"]
+            process.arguments = ["--no-pager","--no-lazy-fetch","--no-replace-objects","--no-optional-locks",
+                "--git-dir=\(name)/.git","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",
+                "-c","credential.helper=","-c","protocol.allow=never"] + arguments
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch { return nil }
+            let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline:deadline,execute:timeout)
+            defer {
+                timeout.cancel()
+                if process.isRunning { process.terminate() }
+                process.waitUntilExit()
+            }
+            var data = Data()
+            while let bytes = try? output.fileHandleForReading.read(upToCount:16384), !bytes.isEmpty {
+                guard active, data.count + bytes.count <= 384_000 else { return nil }
+                data.append(bytes)
+            }
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, active else { return nil }
+            return String(data:data,encoding:.utf8)
+        }
+    }
+}

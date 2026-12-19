@@ -42,17 +42,17 @@ struct CheckView: View {
                 }.frame(maxWidth:210,alignment:.leading)
                 Spacer()
                 if !check.text.isEmpty || !check.notice.isEmpty { Button("Clear") { check.clear() } }
-                Button("Investigate") { check.analyze(check.text,desk:desk,explicit:true) }
+                Button(models.checkEnabled ? "Investigate with " + models.provider.rawValue : "Check locally") { check.analyze(check.text,desk:desk,explicit:true) }
                     .keyboardShortcut(.return,modifiers:.command).buttonStyle(.borderedProminent)
                     .disabled(check.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
             if models.checkEnabled {
-                Label("Investigate shares this claim and context with " + models.provider.rawValue,systemImage:"network").font(.caption)
+                Label(check.preference == "-" ? "Only this claim will be shared." : desk.workRoot == nil ? "Shares the claim and relevant excerpts." : "Shares the claim, relevant excerpts and matching Git evidence.",systemImage:"network").font(.caption)
             }
             if !check.notice.isEmpty {
                 Text(check.notice).font(.callout).fixedSize(horizontal:false,vertical:true)
             }
-            if check.cue != nil || check.report != nil || check.searching {
+            if check.cue != nil || check.report != nil || check.searching || run.busy || !run.error.isEmpty || !run.answer.isEmpty {
                 Divider()
                 ScrollView {
                     VStack(alignment:.leading,spacing:14) {
@@ -69,9 +69,15 @@ struct CheckView: View {
                                 Text(verbatim:question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
                                 Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
                             }
+                        } else if models.checkEnabled {
+                            if !check.searching && !run.busy {
+                                if run.error.isEmpty { Text("Ready to investigate. No AI assessment yet.").foregroundStyle(.secondary) }
+                                ModelReviewButton(settings:models,preview:check.reviewPreview,material:check.material)
+                                    .id(check.reviewID)
+                            }
                         } else if !check.searching && (check.assessment != nil || !check.question.isEmpty) {
                             HStack {
-                                Text(check.assessment?.verdict.rawValue ?? "Question to ask").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                                Text("Local · " + (check.assessment?.verdict.rawValue ?? "Question to ask")).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                                 Spacer()
                                 ModelReviewButton(settings:desk.models,preview:check.reviewPreview,material:check.material)
                                     .id(check.reviewID)
@@ -105,7 +111,7 @@ struct CheckView: View {
                     check.analyze("Every refund is approved automatically.",desk:desk)
                 }.buttonStyle(.borderless)
             }
-            Label(check.preference == "-" ? "Text only stays on until you choose a project or restart the app." : "Check stays out of Memory. Searches use known project names or read deployment metadata.",systemImage:"lock")
+            Label(check.preference == "-" ? "Text only stays on until you choose a project or restart the app." : "Check stays out of Memory. Use Text only to skip project lookups.",systemImage:"lock")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(20)
     }
@@ -118,7 +124,7 @@ struct CheckView: View {
                 }.buttonStyle(.borderless)
             }
         }
-        if run.answer.isEmpty {
+        if !models.checkEnabled && run.answer.isEmpty {
             line("Assumption to test",check.assumption)
             if let insight = check.insight { line("Possible exception",insight.exception) }
         }
@@ -126,10 +132,10 @@ struct CheckView: View {
         if !hits.isEmpty {
             Text("Related evidence").font(.headline)
             ForEach(hits) { hit in EvidenceLine(hit:hit) }
-        } else if !check.searching {
+        } else if !check.searching && !models.checkEnabled {
             Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
         }
-        if !check.searching && !check.status.isEmpty { Text(check.status).font(.caption).foregroundStyle(.secondary) }
+        if !check.searching && !check.status.isEmpty && run.sources.isEmpty && !run.busy { Text(check.status).font(.caption).foregroundStyle(.secondary) }
     }
 
     @ViewBuilder private func deployment(_ report: DeploymentDiscovery.Report) -> some View {
@@ -141,7 +147,7 @@ struct CheckView: View {
             Text("Candidate projects (\(report.projectCount))").font(.headline)
             facts(report.matches)
         }
-        if run.answer.isEmpty && !report.notes.isEmpty && check.assessment?.verdict != .accept {
+        if !models.checkEnabled && run.answer.isEmpty && !report.notes.isEmpty && check.assessment?.verdict != .accept {
             Divider()
             Text("What to verify").font(.headline)
             ForEach(report.notes,id:\.self) { note in Text(note).textSelection(.enabled) }

@@ -1,0 +1,124 @@
+import XCTest
+@testable import Engine
+
+final class WorkEvidenceTests: XCTestCase {
+    // URL.resolvingSymlinksInPath leaves the macOS /var alias in temporaryDirectory.
+    let root = URL(fileURLWithPath:"/private/tmp").appendingPathComponent(UUID().uuidString)
+    let claim = "Sam made UI updates on a prototype. Should frontend changes be this quick for all apps?"
+    let repos = ["Design/orchid-studio","Cloud/orchid-web","Cloud/orchid-api","Cloud/unrelated"]
+
+    override func tearDownWithError() throws {
+        if FileManager.default.fileExists(atPath:root.path) { try FileManager.default.removeItem(at:root) }
+    }
+
+    func git(_ repo: URL, _ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath:"/usr/bin/git")
+        process.arguments = ["-C",repo.path] + arguments
+        process.environment = ["GIT_CONFIG_GLOBAL":"/dev/null","GIT_CONFIG_NOSYSTEM":"1","PATH":"/usr/bin:/bin"]
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus,0)
+    }
+
+    @discardableResult
+    func fixture(_ identity: String, files: [String:String], author: String = "Sam Green") throws -> URL {
+        let url = root.appendingPathComponent(String(identity.split(separator:"/").last!))
+        for (path,content) in files {
+            let file = url.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try content.write(to:file,atomically:true,encoding:.utf8)
+        }
+        try git(url,"init","-q","-b","main")
+        try git(url,"remote","add","origin","https://github.com/\(identity).git")
+        try git(url,"add",".")
+        try git(url,"-c","user.name=\(author)","-c","user.email=private@example.invalid","commit","-qm","do not send")
+        try git(url,"update-ref","refs/remotes/origin/main","HEAD")
+        try git(url,"symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main")
+        return url
+    }
+
+    func testScopedChangesAgainstArchitecture() async throws {
+        let target = "demo/prototype/features/bookings/components/grid.tsx"
+        try fixture(repos[0],files:[
+            target:"import type { Booking } from '@/lib/api/bookings';",
+            "demo/prototype/lib/api/bookings.ts":"// Prototype fakes. Viewing as simulates a role. The real app uses signed-in permissions. do not send",
+            ".github/workflows/demo-check.yml":"run: npm run check\nrun: npm run build",
+            ".github/workflows/demo-deploy.yml":"name: deploy",
+            "demo/prototype/secrets.tsx":"sk-example"
+        ])
+        try fixture(repos[1],files:["app/api/bookings/route.ts":"// authenticated dropdown\nexport async function GET() { return callAuthed({path: `/api/bookings/`}) }",
+                                    "app/api/booking/route.ts":"", ".github/workflows/ci.yml":"name: checks"],author:"Dana Doe")
+        try fixture(repos[2],files:["core/views_booking.py":"\"\"\"Read-only. GET /api/booking/ returns tasks.\n\"\"\"", "tests/test_booking.py":""],author:"Dana Doe")
+        try fixture(repos[3],files:["app/api/bookings/route.ts":""],author:"Dana Doe")
+        let docs = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
+        let text = docs.map { $0 + " " + $1 }.joined(separator:"\n")
+        XCTAssertLessThanOrEqual(docs.count,6)
+        for value in ["Sam",target,"lib/api/bookings.ts","fake","role","permissions","npm run check","npm run build",
+                      "demo-deploy.yml","app/api/bookings/route.ts","GET /api/bookings/","GET /api/booking/","views_booking.py","test_booking.py"] {
+            XCTAssertTrue(text.contains(value),value)
+        }
+        for forbidden in ["unrelated","do not send","private@","Dana","secrets.tsx","sk-example"] {
+            XCTAssertFalse(text.contains(forbidden),forbidden)
+        }
+    }
+
+    func testAmbiguitySelectionAndCancellation() async throws {
+        try fixture(repos[0],files:["prototype/forms.tsx":""])
+        try fixture(repos[3],files:["prototype/other.tsx":""],author:"Sam Grey")
+        let ambiguous = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
+        XCTAssertTrue(ambiguous.isEmpty)
+        let scoped = await WorkEvidence.inspect(root:root,claim:claim,project:"orchid-studio",repositories:repos)
+        XCTAssertTrue(scoped.contains { $1.contains("forms.tsx") })
+        XCTAssertFalse(scoped.contains { $1.contains("other.tsx") })
+        let absent = await WorkEvidence.inspect(root:root,claim:"Samantha made UI updates on a prototype",project:nil,repositories:repos)
+        XCTAssertTrue(absent.isEmpty)
+        let task = Task { await WorkEvidence.inspect(root:root,claim:claim,project:"orchid-studio",repositories:repos) }
+        task.cancel()
+        let result = await task.value
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testCatalogOriginAndWorktreeBoundaries() async throws {
+        let folder = try fixture(repos[0],files:["prototype/forms.tsx":""])
+        for catalog in [["Wrong/orchid-studio"],repos + ["Extra/orchid-studio"]] {
+            let docs = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:catalog)
+            XCTAssertTrue(docs.isEmpty)
+        }
+        let original = folder.appendingPathComponent(".git")
+        let moved = root.appendingPathComponent(".hidden")
+        try FileManager.default.moveItem(at:original,to:moved)
+        try FileManager.default.createSymbolicLink(at:original,withDestinationURL:moved)
+        let linked = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
+        XCTAssertTrue(linked.isEmpty)
+    }
+
+    func testRefLinksAndConfigIncludesAreOutsideScope() async throws {
+        let folder = try fixture(repos[0],files:["prototype/forms.tsx":""])
+        let branch = folder.appendingPathComponent(".git/refs/remotes/origin/main")
+        let moved = root.appendingPathComponent(".external")
+        try FileManager.default.moveItem(at:branch,to:moved)
+        try FileManager.default.createSymbolicLink(at:branch,withDestinationURL:moved)
+        let links = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
+        XCTAssertTrue(links.isEmpty)
+        try FileManager.default.removeItem(at:branch)
+        try FileManager.default.moveItem(at:moved,to:branch)
+        try git(folder,"config","include.path","/dev/null")
+        let external = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
+        XCTAssertTrue(external.isEmpty)
+    }
+
+    func testLocalWorkWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_CONNECTIONS"] == "1", let path = env["CHECK_WORK_ROOT"], let claim = env["CHECK_WORK_CLAIM"],
+              let catalog = env["CHECK_WORK_REPOS"] else { throw XCTSkip("Local work sources require opt-in") }
+        let docs = await WorkEvidence.inspect(root:URL(fileURLWithPath:path),claim:claim,project:nil,repositories:catalog.components(separatedBy:","))
+        let expected = (env["CHECK_WORK_TERMS"] ?? "").split(separator:",")
+        let facts = docs.map { $0 + " " + $1 }.joined()
+        let matches = expected.filter { facts.contains($0) }.count
+        print("Work sources \(docs.count), matched signals \(matches)/\(expected.count)")
+        XCTAssertFalse(docs.isEmpty)
+        XCTAssertEqual(matches,expected.count)
+    }
+}

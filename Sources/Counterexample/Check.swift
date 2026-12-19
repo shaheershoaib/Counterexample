@@ -54,12 +54,13 @@ final class Investigation: ObservableObject {
     private var task: Task<Void,Never>?
     private var generation: Task<Void,Never>?
     var useModel = true
+    private var onDevice = false
     var fetch: (ProjectLookup) async -> ([(String,String)],String) = { await $0.documents() }
 
     @Published private(set) var assessment: DeploymentDiscovery.Assessment?
     var judge: (String,DeploymentDiscovery.Report) async -> DeploymentDiscovery.Assessment = { await OnDevice.judge($0,report:$1) }
-    var question: String { assessment?.question ?? insight?.question ?? cue?.question ?? "" }
-    var assumption: String { insight?.assumption ?? cue?.assumption ?? "" }
+    var question: String { advisor == nil ? assessment?.question ?? insight?.question ?? cue?.question ?? "" : "" }
+    var assumption: String { advisor == nil ? insight?.assumption ?? cue?.assumption ?? "" : "" }
 
     private(set) var reviewID = UUID()
     private weak var advisor: ReviewRun?
@@ -108,7 +109,7 @@ final class Investigation: ObservableObject {
     }
 
     func invalidateEvidence() {
-        guard scope != nil || report != nil || searching || !candidates.isEmpty else { return }
+        guard advisor != nil || scope != nil || report != nil || searching || !candidates.isEmpty else { return }
         resetResult()
         preference = ""
         notice = "Meeting context changed. Check again for current evidence."
@@ -144,11 +145,17 @@ final class Investigation: ObservableObject {
     func analyze(_ input: String, desk: Desk, explicit: Bool = false) {
         resetResult()
         let settings = desk.models
+        onDevice = settings.provider == .apple
         let grant = settings.authorization
         if explicit && settings.canAdvise && settings.checkEnabled { advisor = settings.checkRun }
         @MainActor func advise(_ check: Investigation) {
             guard let advisor = check.advisor, grant == settings.authorization, settings.checkEnabled else { return }
-            advisor.advise(settings,preview:check.reviewPreview,material:check.material)
+            var sources = check.material
+            if check.report == nil, check.preference != "-", check.scope?.hasPrefix("custom:") != true,
+               check.preference.isEmpty || check.scope != nil {
+                sources.work = desk.workLookup(check.text,project:check.scope.map(Self.name))
+            }
+            advisor.advise(settings,preview:check.reviewPreview,material:sources)
         }
         let selection = Selection.read(allowed:true,secure:false) { input }
         guard let value = selection.text else { notice = selection.notice ?? ""; return }
@@ -170,7 +177,7 @@ final class Investigation: ObservableObject {
                     self.searching = false
                     self.status = ""
                     advise(self)
-                    guard self.useModel, report.assessment.verdict == .challenge else { return }
+                    guard self.advisor == nil, self.onDevice, self.useModel, report.assessment.verdict == .challenge else { return }
                     self.thinking = true
                     let result = await self.judge(value,report)
                     guard !Task.isCancelled else { return }
@@ -238,7 +245,7 @@ final class Investigation: ObservableObject {
         insight = nil
         thinking = false
         // Preserve precise field, count and prior-decision checks over generic model wording.
-        guard let result, ["Exception","Check behavior","Scope","Commitment","Visibility"].contains(result.kind),
+        guard onDevice, advisor == nil, let result, ["Exception","Check behavior","Scope","Commitment","Visibility"].contains(result.kind),
               useModel, OnDevice.ready else { return }
         thinking = true
         generation = Task { [weak self] in

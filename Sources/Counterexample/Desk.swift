@@ -5,7 +5,36 @@ import UniformTypeIdentifiers
 @MainActor
 final class Desk: ObservableObject {
     let check = Investigation()
-    let models = ReviewSettings(defaults:.standard)
+    let models: ReviewSettings
+    private let defaults: UserDefaults?
+    @Published var workRoot: URL? {
+        didSet {
+            defaults?.set(workRoot?.path,forKey:"workRepositoryFolder")
+            models.liveEnabled = false
+            check.resetResult()
+        }
+    }
+    var inspectWork: (URL,String,String?,[String]) async -> [(String,String)] = WorkEvidence.inspect
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        models = ReviewSettings(defaults:defaults)
+        workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
+    }
+
+    func workLookup(_ claim: String, project: String?) -> (() async -> [(String,String)])? {
+        guard let root = workRoot else { return nil }
+        return { [inspectWork,repositories] in await inspectWork(root,claim,project,repositories) }
+    }
+
+    func chooseWorkRoot() {
+        let picker = NSOpenPanel()
+        picker.canChooseDirectories = true
+        picker.canChooseFiles = false
+        picker.message = "Choose a parent folder of Git repositories. Reviews can share matching names, revisions, file paths and architecture facts. No raw patches."
+        picker.prompt = "Use this folder"
+        if picker.runModal() == .OK { workRoot = picker.url }
+    }
     @Published var showingSettings = false
 
     func investigateCue() {
@@ -19,13 +48,30 @@ final class Desk: ObservableObject {
     var livePreview: String {
         if let exchange = meeting.exchange {
             let hits = meeting.cue?.hits.map { $0.source + " · " + $0.text } ?? []
-            return ModelReview.preview(claim:exchange.claim,evidence:exchange.context + hits,cueKind:exchange.kind)
+            return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context)
         }
         guard let cue = meeting.cue else { return "" }
         let context = meeting.context.map { "Earlier in this meeting: " + $0 }
         let sources = cue.hits.map { $0.source + " · " + $0.text }
-        return ModelReview.preview(claim:cue.trigger,evidence:context + sources,cueKind:cue.kind)
+        return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context)
     }
+    private var advising: Bool {
+        models.liveEnabled && models.canAdvise && !example && !replaying && !ended
+    }
+
+    private var currentAdvice: ReviewMaterial {
+        let turn = meeting.cueTurn?.id, scope = current.project, token = session
+        let context = ([meeting.exchange?.claim ?? meeting.cue?.trigger ?? ""] +
+            (meeting.exchange?.context ?? meeting.context)).joined(separator:"\n")
+        let off = (holdContext && project == nil) || scope?.hasPrefix("custom:") == true
+        return ReviewMaterial(documents:manualSources + foundSources,
+                              work:off ? nil : workLookup(context,project:project),valid:{ [weak self] in
+            guard let self else { return false }
+            return self.advising && self.session == token && self.current.project == scope &&
+                self.meeting.cueTurn?.id == turn
+        })
+    }
+
     var liveMaterial: ReviewMaterial {
         let id = meeting.cue?.id, thread = meeting.exchange?.id, version = revision, scope = current.project
         let files = example || replaying ? [] : manualSources + foundSources
@@ -141,7 +187,7 @@ final class Desk: ObservableObject {
         case evidence = "Evidence", transcript = "Transcript", saved = "Saved"
     }
     var wording: String {
-        if let question = models.live.question { return question }
+        if advising { return models.live.question ?? "" }
         if showAlternative, let alternative { return alternative }
         return meeting.cue?.question ?? ""
     }
@@ -201,7 +247,7 @@ final class Desk: ObservableObject {
         let old = meeting.cue?.id
         let exchange = meeting.exchange?.id
         if let voice { nextVoice = max(nextVoice,voice + 1) }
-        meeting.hear(text,force:force,speaker:speaker,voice:voice,wording:wording)
+        meeting.hear(text,force:force,speaker:speaker,voice:voice,wording:wording,advising:advising)
         if retaining && !example, let turn = meeting.turns.last {
             if current.turns.isEmpty {
                 current.started = callStart
@@ -228,6 +274,7 @@ final class Desk: ObservableObject {
 
     func asked() {
         meeting.asked(wording)
+        models.live.cancel()
         refresh()
     }
 
@@ -237,7 +284,7 @@ final class Desk: ObservableObject {
         guard exchange.reply != nil, !exchange.resolved else { return }
         let evidence = meeting.cue?.hits.map(\.text) ?? []
         if let cue = meeting.cue { capture(cue) }
-        if models.live.busy { return }
+        if models.live.busy || models.provider != .apple { return }
         let review = evaluateReply
         refining = true
         generation = Task { [weak self] in
@@ -263,22 +310,22 @@ final class Desk: ObservableObject {
     func refresh(newTurn: Bool = false) {
         generation?.cancel()
         let advisor = models.live
-        advisor.cancel()
-        if newTurn, models.liveEnabled, models.canAdvise, !example, !replaying, !ended,
-           meeting.exchange?.resolved != true, meeting.cue != nil || meeting.exchange?.reply != nil {
-            advisor.advise(models,preview:livePreview,material:liveMaterial)
+        if newTurn || (meeting.cue == nil && meeting.exchange?.reply == nil) { advisor.cancel() }
+        if advising && newTurn && (meeting.cue != nil || meeting.exchange?.reply != nil) {
+            advisor.advise(models,preview:livePreview,material:currentAdvice)
         }
         showAlternative = false
         alternative = nil
         modelStatus = ""
         refining = false
+        if advising { return }
         if let exchange = meeting.exchange {
             assess(exchange)
             return
         }
         guard let cue = meeting.cue else { return }
         capture(cue)
-        if advisor.busy { return }
+        if advisor.busy || models.provider != .apple { return }
         let speaker = meeting.cueTurn?.label(meeting.names) ?? "Others"
         guard OnDevice.ready else {
             modelStatus = "Local rules only. Apple Intelligence is unavailable."

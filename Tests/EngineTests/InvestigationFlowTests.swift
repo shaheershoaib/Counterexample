@@ -1,0 +1,168 @@
+import XCTest
+@testable import Counterexample
+@testable import Engine
+
+@MainActor
+final class InvestigationFlowTests: XCTestCase {
+    private let claim = "Morgan made UI updates on the prototype and says frontend changes are quick across all our apps."
+    private let facts = [
+        ("Git · birch-studio @ abc1234","Morgan edited the schedule overlay."),
+        ("API · birch-studio @ abc1234","The schedule data comes from a fake route."),
+        ("Workflow · birch-web @ def5678","Release workflow runs tests.")
+    ]
+    private let answer = "The schedule screen reads a fake route [R2]. A real booking may need server changes.\nWhich booking actions already work for a signed-in user?"
+
+    private func desk() -> Desk {
+        let desk = Desk()
+        desk.retaining = false
+        desk.workRoot = URL(fileURLWithPath:"/fictional")
+        desk.repositories = ["example/birch-studio","example/birch-web"]
+        desk.updateCatalog([])
+        desk.inspectWork = { [facts] _,_,_,_ in facts }
+        return desk
+    }
+
+    private func settle(_ run: ReviewRun) async throws {
+        for _ in 0..<200 where run.busy { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertFalse(run.busy)
+    }
+
+    func testUnnamedClaimUsesRealModelPathAndAttributableWorkOnlyOnExplicitCheck() async throws {
+        let desk = desk(), settings = desk.models
+        XCTAssertEqual(settings.provider,.codex)
+        XCTAssertTrue(settings.checkEnabled)
+        XCTAssertFalse(settings.liveEnabled)
+        var requests: [String] = []
+        desk.inspectWork = { [facts,claim] _,text,scope,repos in
+            XCTAssertTrue(text.contains(claim))
+            XCTAssertNil(scope)
+            XCTAssertEqual(repos.count,2)
+            return facts
+        }
+        settings.checkRun.perform = { [answer] provider,_,key,prompt in
+            XCTAssertEqual(provider,.codex)
+            XCTAssertEqual(key,"")
+            requests.append(prompt)
+            return answer
+        }
+        desk.receive(Selection(text:claim,notice:nil))
+        XCTAssertFalse(settings.checkRun.busy)
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertTrue(settings.checkRun.sources.isEmpty)
+        desk.check.analyze(claim,desk:desk,explicit:true)
+        try await settle(settings.checkRun)
+        XCTAssertEqual(requests.count,1)
+        let prompt = try XCTUnwrap(requests.first)
+        XCTAssertTrue(prompt.contains("[R2] API"))
+        XCTAssertTrue(prompt.contains("fake route"))
+        XCTAssertFalse(prompt.contains("at the end of that time"))
+        XCTAssertEqual(settings.checkRun.sources.count,3)
+        XCTAssertEqual(settings.checkRun.answer,answer)
+        XCTAssertNil(desk.current.project)
+        XCTAssertTrue(desk.records.isEmpty)
+        desk.check.clear()
+        XCTAssertTrue(settings.checkRun.sources.isEmpty)
+        XCTAssertTrue(settings.checkRun.answer.isEmpty)
+    }
+
+    func testTextOnlyDoesNotInspectWorkAndCannotInventSources() async throws {
+        let desk = desk(), run = desk.models.checkRun
+        desk.inspectWork = { _,_,_,_ in XCTFail("Unexpected folder search"); return [] }
+        run.perform = { _,_,_,_ in "The API already exists [Z]." }
+        desk.check.preference = "-"
+        desk.check.analyze(claim,desk:desk,explicit:true)
+        try await settle(run)
+        XCTAssertTrue(run.answer.isEmpty)
+        XCTAssertFalse(run.error.isEmpty)
+        XCTAssertTrue(run.sources.isEmpty)
+    }
+
+    func testStaleWorkCannotStartProviderAfterRevocationOrClear() async throws {
+        for clear in [true,false] {
+            let desk = desk(), run = desk.models.checkRun
+            desk.inspectWork = { [facts] _,_,_,_ in
+                try? await Task.sleep(for:.milliseconds(320))
+                return facts
+            }
+            run.perform = { _,_,_,_ in XCTFail("Stale request"); return "" }
+            desk.check.analyze(claim,desk:desk,explicit:true)
+            try await Task.sleep(for:.milliseconds(235))
+            if clear { desk.check.clear() } else { desk.models.checkEnabled = false }
+            try await Task.sleep(for:.milliseconds(350))
+            XCTAssertFalse(run.busy)
+            XCTAssertTrue(run.sources.isEmpty)
+            XCTAssertTrue(run.requests.isEmpty)
+        }
+    }
+
+    func testLiveRebuttalUsesActualQuestionAndFreshWorkWithoutResendingOnIndex() async throws {
+        for speaker in [Speaker.typed,.others] {
+            let desk = desk(), run = desk.models.live
+            desk.manual = true
+            desk.models.liveEnabled = true
+            var sent: [String] = []
+            run.perform = { [answer] _,_,_,prompt in
+                sent.append(prompt)
+                return sent.count == 1 ? answer : "The speaker has now narrowed the estimate to the schedule layout [R1]. No further objection."
+            }
+            desk.hear(claim,speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(run.answer,answer)
+            desk.rebuild()
+            try await Task.sleep(for:.milliseconds(50))
+            XCTAssertEqual(run.answer,answer)
+            desk.asked()
+            desk.hear("I was only estimating frontend layout changes.",speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(sent.count,2)
+            XCTAssertTrue(sent.last?.contains(claim) == true)
+            XCTAssertTrue(sent.last?.contains("Which booking actions") == true)
+            XCTAssertTrue(sent.last?.contains("only estimating") == true)
+            XCTAssertNil(run.question)
+            desk.reset()
+            XCTAssertTrue(run.answer.isEmpty)
+            XCTAssertTrue(run.sources.isEmpty)
+        }
+    }
+
+    func testOrdinaryTypedClaimOutsideRuleListGetsAnAssessment() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.models.liveEnabled = true
+        run.perform = { _,_,_,_ in "The schedule uses a fake route [R2]." }
+        desk.hear("Our booking calendar reflects every branch opening instantly.")
+        try await settle(run)
+        XCTAssertFalse(run.answer.isEmpty)
+        XCTAssertNil(run.question)
+    }
+
+    func testFailedReviewNeverSubstitutesLocalQuestion() async throws {
+        let desk = desk(), run = desk.models.checkRun
+        run.perform = { _,_,_,_ in throw CodexReview.Failure.unavailable }
+        desk.check.analyze(claim,desk:desk,explicit:true)
+        try await settle(run)
+        XCTAssertTrue(run.error.contains("Codex"))
+        XCTAssertTrue(run.answer.isEmpty)
+        XCTAssertTrue(desk.check.question.isEmpty)
+        XCTAssertFalse(desk.check.thinking)
+    }
+
+    func testSignedInReviewWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_SIGNED_IN_REVIEW"] == "1", env["CI"] == nil,
+              let root = env["REVIEW_ROOT"], let text = env["REVIEW_CLAIM"] else { return }
+        let desk = Desk(), run = desk.models.checkRun
+        desk.workRoot = URL(fileURLWithPath:root)
+        desk.repositories = await Task.detached { ConnectedSources.catalog() }.value
+        let start = Date()
+        desk.check.analyze(text,desk:desk,explicit:true)
+        for _ in 0..<600 where run.busy || desk.check.searching { try await Task.sleep(for:.milliseconds(100)) }
+        print("Signed-in review", -start.timeIntervalSinceNow, run.requests.count, run.sources.count, run.error)
+        print(run.sources.joined(separator:"\n"),run.answer,separator:"\n")
+        XCTAssertFalse(run.busy)
+        XCTAssertFalse(run.sources.isEmpty)
+        XCTAssertFalse(run.answer.isEmpty)
+        XCTAssertTrue((1...2).contains(run.requests.count))
+        XCTAssertTrue(desk.records.isEmpty)
+    }
+}

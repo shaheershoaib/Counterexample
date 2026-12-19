@@ -128,6 +128,7 @@ final class DeskTests: XCTestCase {
         let desk = Desk()
         desk.holdContext = true
         desk.retaining = false
+        desk.models.provider = .apple
         var observed: Meeting.Exchange?
         desk.evaluateReply = { exchange, _ in
             observed = exchange
@@ -217,7 +218,7 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(desk.check.text,"We can move the backends to Cloudflare.")
         XCTAssertFalse(desk.check.searching)
         let models = desk.models
-        XCTAssertEqual(models.provider,.apple)
+        XCTAssertEqual(models.provider,.codex)
         models.provider = .openAI
         models.key = "open-test"
         models.provider = .anthropic

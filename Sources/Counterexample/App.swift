@@ -15,7 +15,7 @@ private final class CompanionPanel: NSPanel {
 
 @MainActor
 final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let desk = Desk()
+    let desk = Desk(defaults:.standard)
     private lazy var selectionService = SelectionService { [weak self] selection in
         guard let self else { return }
         self.desk.receive(selection)

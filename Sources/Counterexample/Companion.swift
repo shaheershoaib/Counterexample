@@ -312,7 +312,7 @@ extension Desk {
     }
 
     func selectProject(_ name: String?, automatic: Bool = false) {
-        if project != name { models.liveEnabled = false }
+        if project != name && !(automatic && project == nil) { models.liveEnabled = false }
         cancelLookups()
         let token = contextID
         holdContext = !automatic

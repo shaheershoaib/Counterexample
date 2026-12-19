@@ -190,7 +190,7 @@ struct Workspace: View {
                 MeetingBar(desk:desk,ink:ink)
                 Divider()
             }
-            Focus(desk:desk,audio:audio,run:desk.models.live,ink:ink)
+            Focus(desk:desk,audio:audio,run:desk.models.live,settings:desk.models,ink:ink)
             Divider()
             if desk.expanded { Details(desk:desk); Divider() }
             Controls(desk:desk,audio:audio,confirmReset:$confirmReset)
@@ -305,11 +305,19 @@ private struct Focus: View {
     @ObservedObject var desk: Desk
     @ObservedObject var audio: Listening
     @ObservedObject var run: ReviewRun
+    @ObservedObject var settings: ReviewSettings
     let ink: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            AdvisorStatus(run:run,settings:desk.models)
+            if !desk.example && !desk.replaying && !desk.ended && settings.canAdvise {
+                Toggle("Use " + settings.provider.rawValue + " for this meeting",isOn:$settings.liveEnabled)
+                    .toggleStyle(.switch).controlSize(.small)
+                if !settings.liveEnabled {
+                    Text("Off. Enabling shares new claims, replies, recent context and matching evidence.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            AdvisorStatus(run:run,settings:settings)
             if !run.answer.isEmpty {
                 Text(verbatim:run.recommendation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 if let question = run.question {
@@ -324,7 +332,18 @@ private struct Focus: View {
                     Spacer()
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
                 }
-            } else if let cue = desk.meeting.cue {
+            } else if settings.liveEnabled && (desk.meeting.cue != nil || desk.meeting.exchange?.reply != nil) {
+                if let trigger = desk.meeting.cue?.trigger {
+                    Text(verbatim:trigger).lineLimit(3).foregroundStyle(.secondary)
+                }
+                if !run.busy {
+                    HStack {
+                        Button("Review current claim") { desk.refresh(newTurn:true) }
+                        Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
+                    }
+                }
+            } else if let cue = desk.meeting.cue, !cue.question.isEmpty {
+                if !desk.example && !desk.replaying { Text("Local suggestion").font(.caption).foregroundStyle(.secondary) }
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: "waveform").foregroundStyle(ink)
                     Text((desk.meeting.cueTurn.map { $0.label(desk.meeting.names) + " · " } ?? "") + cue.trigger).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
@@ -416,7 +435,7 @@ private struct Focus: View {
                     Text(desk.meeting.turns.last.map { $0.label(desk.meeting.names) + " · " + $0.text } ?? "Speak or play meeting audio to begin.")
                         .foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
                     if !desk.meeting.history.isEmpty {
-                        Button("Suggest a question") { desk.meeting.reconsider(); desk.refresh() }
+                        Button(settings.liveEnabled ? "Review last turn" : "Suggest a question") { desk.meeting.reconsider(); desk.refresh(newTurn:settings.liveEnabled) }
                     }
                 }
             }

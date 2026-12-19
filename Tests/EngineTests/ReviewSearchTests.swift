@@ -93,7 +93,8 @@ final class ReviewSearchTests: XCTestCase {
         settings.key = "fictional"
         let reopened = ReviewSettings(defaults:defaults)
         XCTAssertEqual(reopened.search,.off)
-        XCTAssertEqual(reopened.provider,.apple)
+        XCTAssertEqual(reopened.provider,.anthropic)
+        XCTAssertFalse(reopened.checkEnabled)
         reopened.provider = .anthropic
         XCTAssertEqual(reopened.key,"")
     }

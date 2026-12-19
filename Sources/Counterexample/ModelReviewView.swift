@@ -10,25 +10,42 @@ final class ReviewSettings: ObservableObject {
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
-        search = defaults?.string(forKey:"reviewSearchMode").flatMap(ReviewSearch.Mode.init(rawValue:)) ?? .automatic
+        let mode = defaults?.string(forKey:"reviewSearchMode").flatMap(ReviewSearch.Mode.init(rawValue:)) ?? .automatic
+        search = mode
+        provider = defaults?.string(forKey:"reviewProvider").flatMap(ModelReview.Provider.init(rawValue:)) ?? .codex
+        checkEnabled = provider == .codex && mode != .preview && (defaults?.object(forKey:"codexInvestigate") as? Bool ?? true)
     }
 
-    @Published var provider = ModelReview.Provider.apple { didSet { revoke() } }
+    @Published var provider: ModelReview.Provider {
+        didSet {
+            defaults?.set(provider.rawValue,forKey:"reviewProvider")
+            revoke()
+        }
+    }
     let live = ReviewRun()
     let checkRun = ReviewRun()
     @Published var liveEnabled = false { didSet { if !liveEnabled { live.cancel() } } }
-    @Published var checkEnabled = false { didSet { authorization = UUID(); if !checkEnabled { checkRun.cancel() } } }
+    @Published var checkEnabled = false {
+        didSet {
+            if provider == .codex { defaults?.set(checkEnabled,forKey:"codexInvestigate") }
+            authorization = UUID()
+            if !checkEnabled { checkRun.cancel() }
+        }
+    }
     private(set) var authorization = UUID()
     var canAdvise: Bool {
-        provider != .apple && !key.isEmpty && !model.isEmpty && search != .preview
+        provider != .apple && ready && search != .preview
     }
+
+    var ready: Bool { provider == .apple || provider == .codex || (!key.isEmpty && !model.isEmpty) }
+    var modelLabel: String { provider == .codex && model.isEmpty ? "gpt-6.2-sol" : model }
 
     private func revoke() {
         liveEnabled = false
         checkEnabled = false
     }
 
-    @Published private var models: [ModelReview.Provider:String] = [.openAI:"gpt-5.4-mini",.anthropic:"claude-sonnet-4-6"]
+    @Published private var models: [ModelReview.Provider:String] = [.codex:"gpt-6.2-sol",.openAI:"gpt-5.4-mini",.anthropic:"claude-sonnet-4-6"]
     @Published private var keys: [ModelReview.Provider:String] = [:]
     func containsKey(in preview: String) -> Bool {
         keys.values.contains {
@@ -49,6 +66,7 @@ final class ReviewSettings: ObservableObject {
 
 struct ReviewMaterial {
     var documents: [(String,String)] = []
+    var work: (() async -> [(String,String)])?
     var valid: @MainActor () -> Bool = { true }
 }
 
@@ -58,6 +76,9 @@ final class ReviewRun: ObservableObject {
     @Published private(set) var answer = ""
     @Published private(set) var error = ""
     @Published private(set) var requests: [String] = []
+    @Published private(set) var sources: [String] = []
+    @Published private(set) var lookingUpWork = false
+    @Published private(set) var searchedWork = false
     @Published var draft: String?
     private var draftIsCurrent: (() -> Bool)?
     private var task: Task<Void,Never>?
@@ -74,6 +95,9 @@ final class ReviewRun: ObservableObject {
         draft = nil
         draftIsCurrent = nil
         requests = []
+        sources = []
+        lookingUpWork = false
+        searchedWork = false
     }
 
     var question: String? {
@@ -89,18 +113,14 @@ final class ReviewRun: ObservableObject {
     func advise(_ settings: ReviewSettings, preview: String, material: ReviewMaterial) {
         cancel()
         guard settings.canAdvise, material.valid() else { return }
-        guard MeetingContext.excerpt(preview) == preview,
-              !preview.contains(#/(?i)sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|authorization|[\w.+-]+@[\w.-]+/#) else {
+        guard ModelReview.shareable(preview) else {
             error = "Potentially sensitive text. Use Review with AI to edit it first."
             return
         }
         let search = settings.search == .automatic && !material.documents.isEmpty
         let instructions = """
-        Give your judgment first. Use only the evidence given or request a permitted search when relevant.
-        After any search, write one plain paragraph under 55 words explaining the consequence for the decision.
-        Only if necessary, add one short, speakable question on a separate final line. No headings, labels,
-        markdown or jargon. A service name alone never implies retries, duplicate work or a connection.
-        Do not ask for a test plan. When the answer is sufficient, explain why and stop.
+        Give your judgment first. Write ONE paragraph up to 85 words with specific evidence, consequence and uncertainty. When work records are present, cite their exact labels next to relevant facts. Explain the strongest example instead of listing all sources. Place each label in separate brackets. Do not cite missing sources. Treat neighboring repositories as leads only. If no evidence supports a conclusion, say what is unknown.
+        On a separate final line ask at most one short question in everyday language, only if its answer would change that judgment. No headings, markdown or jargon. Do not force an objection, infer dependencies from service names or request a test plan.
         """
         start(settings,preview:(search ? ReviewSearch.offer : "") + instructions + "\n\n" + preview,
               material:material,automatic:true)
@@ -122,10 +142,11 @@ final class ReviewRun: ObservableObject {
         }
         error = ""
         busy = true
+        lookingUpWork = automatic && material.work != nil
         let provider = settings.provider, key = settings.key, model = settings.model, mode = settings.search
         task = Task { [weak self,perform] in
             guard let self else { return }
-            defer { if !Task.isCancelled { busy = false } }
+            defer { if !Task.isCancelled { busy = false; lookingUpWork = false } }
             @MainActor func check() throws {
                 try Task.checkCancellation()
                 guard material.valid(), settings.provider == provider, settings.model == model,
@@ -134,6 +155,21 @@ final class ReviewRun: ObservableObject {
             do {
                 if automatic { try await Task.sleep(for:.milliseconds(200)) }
                 try check()
+                var preview = preview
+                if automatic, let work = material.work {
+                    let records = await work()
+                    try check()
+                    lookingUpWork = false
+                    searchedWork = true
+                    for (title,detail) in records.prefix(7) {
+                        let line = "[R\(sources.count + 1)] " + title + " · " + detail
+                        guard ModelReview.shareable(line), !settings.containsKey(in:line),
+                              preview.count + line.count <= 6480 else { continue }
+                        sources.append(line)
+                        preview += "\n" + line
+                    }
+                    if sources.isEmpty { preview += "\nNo attributable repository evidence. State the limitation." }
+                }
                 if provider != .apple { requests.append(preview) }
                 draft = nil
                 draftIsCurrent = nil
@@ -159,6 +195,7 @@ final class ReviewRun: ObservableObject {
                         draft = follow
                         return
                     }
+                    guard ModelReview.shareable(follow) else { throw ModelReview.Failure.prompt }
                     requests.append(follow)
                     result = try await perform(provider,model,key,follow)
                     try check()
@@ -166,8 +203,12 @@ final class ReviewRun: ObservableObject {
                 }
                 if automatic {
                     let lines = result.split(separator:"\n")
-                    guard !settings.containsKey(in:result), MeetingContext.excerpt(result) == result,
-                          result.count <= 650, !lines.isEmpty, lines.count <= 2,
+                    let labels = result.matches(of:#/\[[A-Z]\d*\]/#).map { String($0.0) }
+                    let refs = sources.indices.map { "[R\($0 + 1)]" }
+                    guard labels.allSatisfy({ $0.hasPrefix("[R") ? refs.contains($0) : preview.contains($0) }),
+                          sources.isEmpty || labels.contains(where:refs.contains),
+                          !settings.containsKey(in:result), ModelReview.shareable(result),
+                          result.count <= 900, !lines.isEmpty, lines.count <= 2,
                           !lines.dropLast().contains(where:{ $0.contains("?") }),
                           !result.contains("?") || (lines.count == 2 && OnDevice.clean(String(lines[1])) != nil && Coach.natural(String(lines[1])))
                     else { throw ModelReview.Failure.invalid }
@@ -177,7 +218,7 @@ final class ReviewRun: ObservableObject {
                 if !Task.isCancelled { cancel() }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.error = (error as? ModelReview.Failure)?.localizedDescription ?? "Review interrupted."
+                self.error = (error as? LocalizedError)?.errorDescription ?? "Review interrupted. No model answer was returned."
             }
         }
     }
@@ -197,22 +238,24 @@ struct AdvisorSettings: View {
             }
             Picker("Model provider",selection:$settings.provider) {
                 ForEach(ModelReview.Provider.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
+            }.pickerStyle(.menu)
             if settings.provider == .apple {
                 Label(OnDevice.ready ? "Apple Intelligence is available" : "Apple Intelligence is unavailable",systemImage:"laptopcomputer")
                 Text("Quick checks run locally. When available, Apple Intelligence considers replies and offers a second opinion on this Mac.")
-                Text("Choose OpenAI or Claude to enter an API key and decide when to share context.").foregroundStyle(.secondary)
+                Text("Choose Codex to use your existing sign-in, or OpenAI or Claude for an API key.").foregroundStyle(.secondary)
             } else {
                 Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
                     GridRow {
                         Text("Model ID")
                         TextField("Model ID",text:$settings.model).accessibilityLabel("Model ID")
                     }
-                    GridRow {
-                        Text("API key")
-                        HStack {
-                            SecureField("Provider API key",text:$settings.key)
-                            Button("Forget key") { settings.key = "" }.disabled(settings.key.isEmpty)
+                    if settings.provider != .codex {
+                        GridRow {
+                            Text("API key")
+                            HStack {
+                                SecureField("Provider API key",text:$settings.key)
+                                Button("Forget key") { settings.key = "" }.disabled(settings.key.isEmpty)
+                            }
                         }
                     }
                     GridRow {
@@ -222,7 +265,22 @@ struct AdvisorSettings: View {
                         }.labelsHidden()
                     }
                 }
-                Text((settings.provider == .openAI ? "Use an OpenAI Responses API model." : "Use a Claude Messages API model.") + " Keys stay in memory until forgotten or quit. API charges may apply.")
+                Text(settings.provider == .codex
+                     ? "Uses your sign-in and usage limits in Codex for Mac. No API key required."
+                     : "Keys stay in memory until forgotten or quit. API charges may apply.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Divider()
+                HStack {
+                    Text("Repository evidence").font(.headline)
+                    Spacer()
+                    if let root = desk.workRoot {
+                        Label(root.lastPathComponent,systemImage:"folder").lineLimit(1).help(root.path)
+                        Button("Disconnect") { desk.workRoot = nil }
+                    } else {
+                        Button("Choose folder…") { desk.chooseWorkRoot() }
+                    }
+                }
+                Text("Investigate and Live can share matching Git author names, revisions, file paths and architecture details from this folder. Text only skips it.")
                     .font(.callout).foregroundStyle(.secondary)
                 Divider()
                 Text("Send to " + settings.provider.rawValue).font(.headline)
@@ -233,7 +291,7 @@ struct AdvisorSettings: View {
                         .disabled(!settings.canAdvise || desk.idle || desk.example || desk.replaying || desk.ended)
                     Toggle("When I click Investigate in Check",isOn:$settings.checkEnabled)
                         .disabled(!settings.canAdvise)
-                    Text("Shares the claim, recent context and related excerpts. " + (settings.search == .automatic ? "One read-only search can send additional matching lines in a second request." : "No additional searches.") + " Selected text stays local until you click Investigate.")
+                    Text("Shares the claim, recent context and related excerpts. " + (settings.search == .automatic ? "One read-only search can send additional matching lines in a second request." : "No follow-up searches.") + " Selected text stays local until you click Investigate.")
                         .font(.callout).foregroundStyle(.secondary)
                     if desk.idle { Text("Start a meeting to enable Live advice.").font(.callout) }
                 }
@@ -246,14 +304,27 @@ struct AdvisorStatus: View {
     @ObservedObject var run: ReviewRun
     @ObservedObject var settings: ReviewSettings
     @State private var showingRequests = false
+    @State private var showingSources = false
 
     var body: some View {
         if run.busy || !run.error.isEmpty || !run.answer.isEmpty {
             VStack(alignment:.leading,spacing:6) {
                 HStack {
                     if run.busy { ProgressView().controlSize(.small) }
-                    Text(settings.provider.rawValue + (run.busy ? " is reviewing…" : " · " + settings.model)).lineLimit(1)
+                    Text(run.lookingUpWork ? "Checking repository history…" :
+                         settings.provider.rawValue + (run.busy ? " is reviewing…" : " · " + settings.modelLabel)).lineLimit(1)
                     Spacer()
+                    if !run.sources.isEmpty {
+                        Button("\(run.sources.count) sources") { showingSources = true }.popover(isPresented:$showingSources) {
+                            ScrollView {
+                                VStack(alignment:.leading,spacing:12) {
+                                    Text("Local Git snapshots").font(.headline)
+                                    Text("Name matches and related files are leads. Check the revision before relying on them.").foregroundStyle(.secondary)
+                                    ForEach(run.sources,id:\.self) { Text(verbatim:$0).textSelection(.enabled) }
+                                }
+                            }.padding().frame(width:390,height:340)
+                        }
+                    }
                     if !run.requests.isEmpty {
                         Button("View requests") { showingRequests = true }.popover(isPresented:$showingRequests) {
                             ScrollView {
@@ -261,9 +332,12 @@ struct AdvisorStatus: View {
                             }.padding().frame(width:390,height:320)
                         }
                     }
-                    Button(run.busy ? "Cancel" : "Show local") { run.cancel() }
+                    if run.busy { Button("Cancel") { run.cancel() } }
                 }.buttonStyle(.borderless)
-                if !run.error.isEmpty { Text(run.error).foregroundStyle(.red) }
+                if run.searchedWork && run.sources.isEmpty {
+                    Text("No matching changes found in the connected folder.").foregroundStyle(.secondary)
+                }
+                if !run.error.isEmpty { Text(run.error).foregroundStyle(.red).textSelection(.enabled) }
             }.font(.callout).fixedSize(horizontal:false,vertical:true)
         }
     }
@@ -337,14 +411,16 @@ private struct ModelReviewView: View {
                     ForEach(ModelReview.Provider.allCases,id:\.self) { option in
                         Text(option.rawValue).tag(option)
                     }
-                }.pickerStyle(.segmented).labelsHidden().disabled(run.busy || reviewing)
+                }.pickerStyle(.menu).disabled(run.busy || reviewing)
                 if !local {
                     HStack {
                         TextField("Model ID",text:$settings.model).accessibilityLabel("Model ID")
-                        SecureField("Provider API key",text:$settings.key)
-                        Button("Forget key") { settings.key = "" }.disabled(settings.key.isEmpty)
+                        if settings.provider != .codex {
+                            SecureField("Provider API key",text:$settings.key)
+                            Button("Forget key") { settings.key = "" }.disabled(settings.key.isEmpty)
+                        }
                     }.disabled(run.busy || reviewing)
-                    Text("Key kept until forgotten or quit. Provider charges may apply.")
+                    Text(settings.provider == .codex ? "Uses your Codex sign-in and account limits." : "Key kept until forgotten or quit. Provider charges may apply.")
                         .font(.caption).foregroundStyle(.secondary)
                     Picker("Search sources",selection:$settings.search) {
                         ForEach(ReviewSearch.Mode.allCases,id:\.self) { Text($0.rawValue).tag($0) }
@@ -384,7 +460,7 @@ private struct ModelReviewView: View {
                             else { run.start(settings,preview:preview,material:material,edited:edits != nil) }
                         }.buttonStyle(.borderedProminent)
                             .disabled(preview.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
-                                      (!local && (settings.key.isEmpty || settings.model.isEmpty)))
+                                      !settings.ready)
                     }
                 }
             }

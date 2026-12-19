@@ -38,7 +38,7 @@ public struct Meeting {
         public var explanation = ""
         public var resolved = false
         public var context: [String] {
-            previous + ["Question: " + question] + (reply.map { ["Reply: " + $0] } ?? [])
+            previous + (question.isEmpty ? [] : ["Question: " + question]) + (reply.map { ["Reply: " + $0] } ?? [])
         }
     }
     public private(set) var exchange: Exchange?
@@ -52,9 +52,9 @@ public struct Meeting {
         self.cue = nil
     }
 
-    private mutating func continueExchange(_ text: String, speaker: Speaker, wording: String?) -> Bool {
+    private mutating func continueExchange(_ text: String, speaker: Speaker, wording: String?, advising: Bool) -> Bool {
         if speaker == .replay { return false }
-        if let cue, [cue.question,wording].compactMap({ $0 }).contains(where:{
+        if let cue, [advising ? nil : cue.question,wording].compactMap({ $0 }).contains(where:{
             Coach.repeats(text,question:$0)
         }) {
             asked(text)
@@ -79,12 +79,17 @@ public struct Meeting {
             if !detail && !(fresh.kind == topic && (response || waiting)) { return false }
         }
         guard waiting || response || aboutEstimate else { return false }
-        guard let claim = exchange?.claim ?? cue?.trigger,
-              let question = cue?.question ?? exchange?.question else { return false }
+        guard let claim = exchange?.claim ?? cue?.trigger else { return false }
+        let question = advising ? (waiting ? exchange?.question : wording) ?? "" : cue?.question ?? exchange?.question ?? ""
         let prior = exchange.map { $0.reply == nil ? $0.previous : $0.context } ?? context
         let next = Exchange(claim:claim,kind:topic,question:question,previous:Array(prior.suffix(5)),reply:text)
         exchange = next
         exchangeTurn = sourceTurn
+        if advising {
+            cuePosition = sourceTurn
+            cue = Cue(kind:"Follow-up",question:"",hits:coach.rank(text,prior:[claim,question],prototype:prototype),trigger:text)
+            return true
+        }
         let fallback = Coach.reply(to:next)
         apply(fallback,to:next.id)
         return true
@@ -124,17 +129,27 @@ public struct Meeting {
         replayPosition = 0
     }
 
-    public mutating func hear(_ text: String, force: Bool = false, speaker: Speaker = .others, voice: Int? = nil, wording: String? = nil) {
+    public mutating func hear(_ text: String, force: Bool = false, speaker: Speaker = .others, voice: Int? = nil, wording: String? = nil, advising: Bool = false) {
         let turn = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
         guard !turn.isEmpty else { return }
         turns.append(Turn(turn,speaker:speaker,voice:voice))
         sourceTurn += 1
         if turns.count > 300 { turns.removeFirst() }
-        if continueExchange(turn,speaker:speaker,wording:wording) { return }
+        if continueExchange(turn,speaker:speaker,wording:wording,advising:advising) { return }
         if exchange != nil {
             contextFloor = sourceTurn - 1
             exchange = nil
             cue = nil
+        }
+        if advising {
+            guard turn != discarded else { return }
+            let prior = Array(history.dropLast().suffix(priorCount()))
+            let hint = suggest(turn,speaker:speaker,prior:prior,force:false)
+            guard hint != nil || speaker == .typed || turn.split(whereSeparator:\.isWhitespace).count >= 7 else { return }
+            cue = Cue(kind:hint?.kind ?? "Claim",question:"",hits:hint?.hits ?? coach.rank(turn,prior:prior),trigger:turn)
+            cuePosition = sourceTurn
+            discarded = nil
+            return
         }
         let resolved = ["i did confirm", "we confirmed", "already confirmed", "that answers", "we resolved", "never mind", "issue is resolved"]
         if !force && resolved.contains(where: { turn.lowercased().contains($0) }) {
