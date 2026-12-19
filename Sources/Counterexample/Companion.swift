@@ -176,6 +176,14 @@ extension Desk {
         callPrompt = nil
         audio.stop()
         if modal == .listen { modal = nil }
+        if manual || !draft.isEmpty {
+            // Detach the call without closing a typed session that began inside it.
+            client = nil
+            absentSince = nil
+            cancelLookups()
+            feedback = "Call ended. You can keep typing."
+            return
+        }
         meeting.dismiss()
         refresh()
         clearSources()

@@ -95,7 +95,7 @@ public struct Appointment: Equatable {
 
     private static func clean(_ text: String) -> String {
         text.replacingOccurrences(of:#"(?i)https?://[^\s<>"']+"#,with:"",options:.regularExpression)
-            .replacingOccurrences(of:#"(?im)^.*\b(passcode|password|meeting id|access code|meeting code)\b.*$"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#"(?im)^.*\b(pass[ -]?code|password|meeting id|access code|meeting code|pin|dial[ -]?in|conference id|phone id|one tap mobile)\b.*$"#,with:"",options:.regularExpression)
             .trimmingCharacters(in:.whitespacesAndNewlines)
     }
 

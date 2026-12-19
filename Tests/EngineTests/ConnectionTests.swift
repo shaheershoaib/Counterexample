@@ -16,6 +16,16 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(MeetingContext.agenda(result).contains("zoom.us"))
     }
 
+    func testDialInCredentialsNeverEnterMeetingContext() {
+        let now = Date()
+        let item = Appointment(title:"Review (PIN: 456727)",start:now,end:now + 900,
+                               notes:"Overview\nDial in with PIN: 456727\nDial-in: +1 555 000 3456\nAccess code: 456727")
+        let content = item.title + MeetingContext.agenda(item)
+        XCTAssertFalse(content.contains("456727"))
+        XCTAssertFalse(content.contains("3456"))
+        XCTAssertTrue(content.contains("Overview"))
+    }
+
     func testPrivateAndNonMeetingEventsExcluded() {
         for exclusion in [["visibility":"private"],["visibility":"confidential"],["summary":"Private event"],
                           ["event_type":"workingLocation"],["event_type":"outOfOffice"],["start_date":"2026-12-10"]] {

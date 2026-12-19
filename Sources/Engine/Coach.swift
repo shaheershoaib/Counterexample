@@ -228,10 +228,17 @@ public struct Coach {
                          question:"Can the real app already do everything the new screen lets a customer do?")
         }
         if exchange.kind == "Hosting migration" {
-            if !uncertain(lower) && lower.contains("tested") && preservedWrites(lower) {
-                return Reply("The reported rollback test addresses the concern about losing new writes.",resolved:true)
+            let includesWork = lower.contains(#/\b(includes?|included|accounts? for|factored in|after|net of)\b/#) &&
+                lower.contains(#/\b(migration|work|switch|moving|engineering|labor|testing)\b/#)
+            if (includesWork || lower.contains("after all costs")) && !uncertain(lower) {
+                return Reply("They've included the work to move. That addresses the cost question for now.",resolved:true)
             }
-            return Reply("The open question is whether new writes survive the switch back.")
+            if lower.contains(#/\b(monthly|month|yearly|year|bills?|hosting|savings?)\b/#),
+               lower.contains(#/\d|\bsav(e|ing|ings)\b/#) {
+                return Reply("A lower hosting bill helps only after it covers the time spent moving and testing the apps.",
+                             question:"How long would those savings take to pay for the move?")
+            }
+            return Reply("I don't have enough evidence to challenge that answer.")
         }
         if !uncertain(lower) && ["that answers","we resolved","already confirmed","we confirmed","issue is resolved"].contains(where:lower.contains) {
             return Reply("The speaker reports this was addressed. No further question for now.",resolved:true)

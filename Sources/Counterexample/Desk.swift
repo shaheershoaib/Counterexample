@@ -7,7 +7,6 @@ final class Desk: ObservableObject {
     let check = Investigation()
     let models = ReviewSettings(defaults:.standard)
     @Published var showingSettings = false
-    private var lastAdviceTurn: UUID?
 
     func investigateCue() {
         if let exchange = meeting.exchange {
@@ -212,7 +211,7 @@ final class Desk: ObservableObject {
             current.updated = Date()
         }
         inferProject(from:text)
-        if meeting.cue?.id != old || meeting.exchange?.id != exchange { refresh() }
+        if meeting.cue?.id != old || meeting.exchange?.id != exchange { refresh(newTurn:true) }
         checkpoint()
     }
 
@@ -261,15 +260,12 @@ final class Desk: ObservableObject {
         remember(cue.question)
     }
 
-    func refresh() {
+    func refresh(newTurn: Bool = false) {
         generation?.cancel()
         let advisor = models.live
         advisor.cancel()
-        if models.liveEnabled, models.canAdvise, !example, !replaying, !ended,
-           meeting.exchange?.resolved != true,
-           let turn = meeting.cueTurn ?? (meeting.exchange?.reply == nil ? nil : meeting.turns.last),
-           turn.id != lastAdviceTurn {
-            lastAdviceTurn = turn.id
+        if newTurn, models.liveEnabled, models.canAdvise, !example, !replaying, !ended,
+           meeting.exchange?.resolved != true, meeting.cue != nil || meeting.exchange?.reply != nil {
             advisor.advise(models,preview:livePreview,material:liveMaterial)
         }
         showAlternative = false

@@ -42,6 +42,24 @@ final class MeetingTests: XCTestCase {
         XCTAssertEqual(cue.hits.first?.source, "Mapping")
         XCTAssertTrue(cue.trigger.hasPrefix("Are we pulling"))
     }
+    func testMigrationAnswerStaysOnSavings() throws {
+        var m = Meeting()
+        m.hear("We should move the frontend and backend from Railway and Vercel to Cloudflare.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We expect to save $400 a month on hosting.")
+        let question = try XCTUnwrap(m.cue?.question)
+        XCTAssertTrue(question.contains("pay for"))
+        m.asked(question)
+        m.hear("That includes the migration work and testing.")
+        XCTAssertTrue(try XCTUnwrap(m.exchange).resolved)
+        XCTAssertNil(m.cue)
+        m = Meeting()
+        m.hear("Move our frontend from Vercel to Cloudflare.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We expect to save a thousand dollars after all costs.")
+        XCTAssertTrue(try XCTUnwrap(m.exchange).resolved)
+    }
+
     func testPrototypeAdviceExplainsWhyTimeMightDifferInEverydayLanguage() throws {
         var m = Meeting()
         m.hear("The UI changes took four hours on our prototype so the real app should be that quick.")

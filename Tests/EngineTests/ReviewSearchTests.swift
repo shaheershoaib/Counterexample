@@ -23,6 +23,8 @@ final class ReviewSearchTests: XCTestCase {
         desk.hear("The order prototype took four hours so the app should be quick.")
         XCTAssertTrue(sent.isEmpty)
         settings.liveEnabled = true
+        desk.refresh()
+        XCTAssertFalse(settings.live.busy)
         desk.hear("I did this on the prototype environment.")
         for _ in 0..<100 where settings.live.busy { try await Task.sleep(for:.milliseconds(10)) }
         XCTAssertEqual(sent.count,2)
@@ -46,6 +48,8 @@ final class ReviewSearchTests: XCTestCase {
         var sent: [String] = []
         settings.checkRun.perform = { _,_,_,prompt in sent.append(prompt); return "No material objection." }
         desk.receive(Selection(text:"This applies to all orders.",notice:nil))
+        XCTAssertFalse(settings.checkRun.busy)
+        try await Task.sleep(for:.milliseconds(300))
         XCTAssertTrue(sent.isEmpty)
         desk.check.preference = "-"
         desk.check.analyze("All orders are ready.",desk:desk,explicit:true)

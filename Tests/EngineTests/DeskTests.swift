@@ -23,6 +23,35 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(desk.draft,"Do not erase")
     }
 
+    @MainActor func testChangingCallOrLosingSignalPreservesTypedWork() {
+        for drops in [false,true] {
+            let desk = Desk(), now = Date()
+            desk.readAgenda = { _ in [] }
+            desk.observe("Zoom",now:now)
+            desk.observe("Zoom",now:now + 3)
+            XCTAssertEqual(desk.client,"Zoom")
+            desk.dismissPrompt()
+            desk.manual = true
+            desk.retaining = false
+            desk.hear("We always approve orders.")
+            desk.draft = "Keep these edits"
+            if drops {
+                desk.observe(nil,now:now + 6)
+                desk.observe(nil,now:now + 15)
+            }
+            desk.observe("Teams",now:now + 18)
+            desk.observe("Teams",now:now + 21)
+            XCTAssertNil(desk.client)
+            XCTAssertEqual(desk.callPrompt,"Teams")
+            desk.dismissPrompt()
+            XCTAssertFalse(desk.ended)
+            XCTAssertTrue(desk.manual)
+            XCTAssertEqual(desk.draft,"Keep these edits")
+            XCTAssertEqual(desk.meeting.history,["We always approve orders."])
+            desk.cancelLookups()
+        }
+    }
+
     @MainActor func testDetectedCallOffersExplicitSwitchInsteadOfReplacingTypedMeeting() {
         let desk = Desk(), now = Date()
         desk.manual = true
