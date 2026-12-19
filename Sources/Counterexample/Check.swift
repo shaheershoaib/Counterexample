@@ -41,6 +41,7 @@ final class Investigation: ObservableObject {
     @Published var text = ""
     @Published var notice = ""
     @Published var shortcutAvailable = true
+    @Published var showingPreview = false
     @Published var preference = ""
     @Published private(set) var scope: String?
     @Published private(set) var report: DeploymentDiscovery.Report?
@@ -94,6 +95,7 @@ final class Investigation: ObservableObject {
     func resetResult() {
         advisor?.cancel()
         advisor = nil
+        showingPreview = false
         reviewID = UUID()
         reviewDocuments = []
         task?.cancel()
@@ -151,10 +153,21 @@ final class Investigation: ObservableObject {
         let settings = desk.models
         onDevice = settings.provider == .apple
         let grant = settings.authorization
-        if explicit && settings.canAdvise && settings.checkEnabled { advisor = settings.checkRun }
+        if explicit {
+            guard settings.ready else { desk.showingSettings = true; return }
+            advisor = settings.checkRun
+        }
         @MainActor func advise(_ check: Investigation) {
-            guard let advisor = check.advisor, grant == settings.authorization, settings.checkEnabled else { return }
+            guard let advisor = check.advisor, grant == settings.authorization else { return }
+            if settings.previewsCheck {
+                check.showingPreview = true
+                return
+            }
             var sources = check.material
+            if settings.provider == .apple {
+                advisor.start(settings,preview:check.reviewPreview,material:sources)
+                return
+            }
             if check.report == nil, check.preference != "-", check.scope?.hasPrefix("custom:") != true,
                check.scope == nil ? check.preference.isEmpty : check.currentScope(desk) {
                 sources.work = desk.workLookup(check.text,project:check.scope.map(Self.name))

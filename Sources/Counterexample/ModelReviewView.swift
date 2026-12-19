@@ -6,7 +6,11 @@ import OSLog
 final class ReviewSettings: ObservableObject {
     private let defaults: UserDefaults?
     @Published var search: ReviewSearch.Mode {
-        didSet { defaults?.set(search.rawValue,forKey:"reviewSearchMode"); revoke() }
+        didSet {
+            guard search != oldValue else { return }
+            defaults?.set(search.rawValue,forKey:"reviewSearchMode")
+            revoke()
+        }
     }
 
     init(defaults: UserDefaults? = nil) {
@@ -14,11 +18,11 @@ final class ReviewSettings: ObservableObject {
         let mode = defaults?.string(forKey:"reviewSearchMode").flatMap(ReviewSearch.Mode.init(rawValue:)) ?? .automatic
         search = mode
         provider = defaults?.string(forKey:"reviewProvider").flatMap(ModelReview.Provider.init(rawValue:)) ?? .codex
-        checkEnabled = provider == .codex && mode != .preview && (defaults?.object(forKey:"codexInvestigate") as? Bool ?? true)
     }
 
     @Published var provider: ModelReview.Provider {
         didSet {
+            guard provider != oldValue else { return }
             defaults?.set(provider.rawValue,forKey:"reviewProvider")
             revoke()
         }
@@ -26,24 +30,33 @@ final class ReviewSettings: ObservableObject {
     let live = ReviewRun()
     let checkRun = ReviewRun()
     @Published var liveEnabled = false { didSet { if !liveEnabled { live.cancel() } } }
-    @Published var checkEnabled = false {
-        didSet {
-            if provider == .codex { defaults?.set(checkEnabled,forKey:"codexInvestigate") }
-            authorization = UUID()
-            if !checkEnabled { checkRun.cancel() }
-        }
-    }
     private(set) var authorization = UUID()
     var canAdvise: Bool {
         provider != .apple && ready && search != .preview
     }
 
-    var ready: Bool { provider == .apple || provider == .codex || (!key.isEmpty && !model.isEmpty) }
-    var modelLabel: String { provider == .codex && model.isEmpty ? "gpt-6.2-sol" : model }
+    var ready: Bool {
+        provider == .apple || provider == .codex ||
+            (!key.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+             !model.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+    }
+
+    var modelLabel: String {
+        if provider == .apple { return "On this Mac" }
+        return provider == .codex && model.isEmpty ? "gpt-6.2-sol" : model
+    }
+
+    var previewsCheck: Bool { provider != .apple && search == .preview }
+
+    var checkAction: String {
+        if !ready { return "Set up AI…" }
+        return previewsCheck ? "Preview request…" : "Investigate"
+    }
 
     private func revoke() {
         liveEnabled = false
-        checkEnabled = false
+        authorization = UUID()
+        checkRun.cancel()
     }
 
     @Published private var models: [ModelReview.Provider:String] = [.codex:"gpt-6.2-sol",.openAI:"gpt-5.4-mini",.anthropic:"claude-sonnet-4-6"]
@@ -57,11 +70,11 @@ final class ReviewSettings: ObservableObject {
 
     var model: String {
         get { models[provider] ?? "" }
-        set { models[provider] = newValue; revoke() }
+        set { if model != newValue { models[provider] = newValue; revoke() } }
     }
     var key: String {
         get { keys[provider] ?? "" }
-        set { keys[provider] = newValue; revoke() }
+        set { if key != newValue { keys[provider] = newValue; revoke() } }
     }
 }
 
@@ -243,7 +256,7 @@ struct AdvisorSettings: View {
             }.pickerStyle(.menu)
             if settings.provider == .apple {
                 Label(OnDevice.ready ? "Apple Intelligence is available" : "Apple Intelligence is unavailable",systemImage:"laptopcomputer")
-                Text("Quick checks run locally. When available, Apple Intelligence considers replies and offers a second opinion on this Mac.")
+                Text("Investigate uses Apple Intelligence on this Mac. Meeting replies are also reviewed locally.")
                 Text("Choose Codex to use your existing sign-in, or OpenAI or Claude for an API key.").foregroundStyle(.secondary)
             } else {
                 Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
@@ -287,13 +300,11 @@ struct AdvisorSettings: View {
                 Divider()
                 Text("Send to " + settings.provider.rawValue).font(.headline)
                 if settings.search == .preview {
-                    Text("Use Review with AI to check each request before sending.")
+                    Text("Check opens an editable preview. Review each request before sending it to the selected provider.")
                 } else {
                     Toggle("New claims and replies in this meeting",isOn:$settings.liveEnabled)
                         .disabled(!settings.canAdvise || desk.idle || desk.example || desk.replaying || desk.ended)
-                    Toggle("When I click Investigate in Check",isOn:$settings.checkEnabled)
-                        .disabled(!settings.canAdvise)
-                    Text("Shares the claim, recent context and related excerpts. " + (settings.search == .automatic ? "One read-only search can send additional matching lines in a second request." : "No follow-up searches.") + " Selected text stays local until you click Investigate.")
+                    Text("Check uses the selected model when you click Investigate. Live shares new claims, recent context and related excerpts when enabled. " + (settings.search == .automatic ? "One read-only search can send additional matching lines in a second request." : "No follow-up searches."))
                         .font(.callout).foregroundStyle(.secondary)
                     if desk.idle { Text("Start a meeting to enable Live advice.").font(.callout) }
                 }
@@ -377,7 +388,7 @@ struct ModelReviewButton: View {
     }
 }
 
-private struct ModelReviewView: View {
+struct ModelReviewView: View {
     @ObservedObject var settings: ReviewSettings
     @StateObject private var run = ReviewRun()
     let original: String

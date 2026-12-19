@@ -44,7 +44,6 @@ final class ReviewSearchTests: XCTestCase {
         settings.provider = .openAI
         settings.key = "key-test"
         settings.search = .automatic
-        settings.checkEnabled = true
         var sent: [String] = []
         settings.checkRun.perform = { _,_,_,prompt in sent.append(prompt); return "No material objection." }
         desk.receive(Selection(text:"This applies to all orders.",notice:nil))
@@ -59,7 +58,7 @@ final class ReviewSearchTests: XCTestCase {
         XCTAssertEqual(settings.checkRun.answer,"No material objection.")
         settings.key = ""
         XCTAssertTrue(settings.checkRun.answer.isEmpty)
-        XCTAssertFalse(settings.checkEnabled)
+        XCTAssertFalse(settings.ready)
         XCTAssertFalse(settings.liveEnabled)
     }
 
@@ -103,7 +102,7 @@ final class ReviewSearchTests: XCTestCase {
         let reopened = ReviewSettings(defaults:defaults)
         XCTAssertEqual(reopened.search,.off)
         XCTAssertEqual(reopened.provider,.anthropic)
-        XCTAssertFalse(reopened.checkEnabled)
+        XCTAssertFalse(reopened.ready)
         reopened.provider = .anthropic
         XCTAssertEqual(reopened.key,"")
     }

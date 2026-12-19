@@ -29,10 +29,103 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(run.busy)
     }
 
+    func testCheckFollowsSelectedModelOnlyOnExplicitInvestigation() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        defaults.set(false,forKey:"codexInvestigate")
+        let desk = Desk(defaults:defaults), check = desk.check, settings = desk.models
+        check.preference = "-"
+        check.useModel = false
+        let run = settings.checkRun
+        var sent: [ModelReview.Provider] = []
+        run.perform = { provider,model,key,_ in
+            XCTAssertEqual(model,settings.model)
+            XCTAssertEqual(key,settings.key)
+            sent.append(provider)
+            return "No material objection."
+        }
+        for provider in [ModelReview.Provider.codex,.openAI,.anthropic,.apple,.codex] {
+            settings.provider = provider
+            if provider == .openAI || provider == .anthropic {
+                settings.model = "selected-model"
+                settings.key = "fixture-" + provider.rawValue
+            }
+            settings.search = provider == .openAI ? .off : .automatic
+            XCTAssertTrue(run.answer.isEmpty)
+            let count = sent.count
+            desk.receive(Selection(text:claim,notice:nil))
+            try await settle(run)
+            XCTAssertEqual(sent.count,count)
+            check.analyze(claim,desk:desk,explicit:true)
+            try await settle(run)
+            XCTAssertEqual(sent.count,count + 1)
+            XCTAssertEqual(sent.last,provider)
+            XCTAssertEqual(run.answer,"No material objection.")
+            XCTAssertFalse(settings.liveEnabled)
+        }
+    }
+
+    func testCheckIgnoresUnchangedSettingsButCancelsBeforeChangingProviders() async throws {
+        let desk = desk(), settings = desk.models
+        desk.manual = true
+        settings.liveEnabled = true
+        let grant = settings.authorization
+        let model = settings.model
+        settings.model = model
+        settings.provider = .codex
+        settings.search = .automatic
+        XCTAssertEqual(settings.authorization,grant)
+        XCTAssertTrue(settings.liveEnabled)
+        desk.check.inventory = { discovery in
+            try? await Task.sleep(for:.milliseconds(50))
+            return await DeploymentInventory.read(discovery.providers,query:discovery,run:DeploymentInventoryTests.fixture)
+        }
+        settings.checkRun.perform = { _,_,_,_ in XCTFail("Stale request"); return "" }
+        desk.check.analyze("Move everything from Vercel and Railway to Cloudflare.",desk:desk,explicit:true)
+        XCTAssertTrue(desk.check.searching)
+        settings.provider = .anthropic
+        settings.key = "fixture-key"
+        settings.provider = .codex
+        XCTAssertFalse(settings.liveEnabled)
+        for _ in 0..<100 where desk.check.searching { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertNotNil(desk.check.report)
+        XCTAssertFalse(settings.checkRun.busy)
+        XCTAssertTrue(settings.checkRun.requests.isEmpty)
+    }
+
+    func testCheckPreviewWaitsForApprovalAndNeverAutoSends() async throws {
+        let desk = desk(), check = desk.check, settings = desk.models
+        settings.provider = .anthropic
+        settings.key = "fixture"
+        settings.search = .preview
+        settings.checkRun.perform = { _,_,_,_ in XCTFail("Sent before approval"); return "" }
+        desk.receive(Selection(text:claim,notice:nil))
+        XCTAssertFalse(check.showingPreview)
+        XCTAssertEqual(settings.checkAction,"Preview request…")
+        check.analyze(claim,desk:desk,explicit:true)
+        XCTAssertTrue(check.showingPreview)
+        XCTAssertTrue(check.reviewPreview.contains(claim))
+        XCTAssertTrue(settings.checkRun.requests.isEmpty)
+        check.clear()
+        XCTAssertFalse(check.showingPreview)
+    }
+
+    func testCheckMissingCredentialsOpensSetupWithoutSending() async throws {
+        let desk = desk()
+        let settings = desk.models
+        settings.provider = .anthropic
+        settings.checkRun.perform = { _,_,_,_ in XCTFail("No key"); return "" }
+        desk.check.analyze(claim,desk:desk,explicit:true)
+        XCTAssertTrue(desk.showingSettings)
+        XCTAssertFalse(settings.checkRun.busy)
+        XCTAssertTrue(settings.checkRun.requests.isEmpty)
+    }
+
     func testUnnamedClaimUsesRealModelPathAndAttributableWorkOnlyOnExplicitCheck() async throws {
         let desk = desk(), settings = desk.models
         XCTAssertEqual(settings.provider,.codex)
-        XCTAssertTrue(settings.checkEnabled)
+        XCTAssertEqual(settings.checkAction,"Investigate")
         XCTAssertFalse(settings.liveEnabled)
         var requests: [String] = []
         desk.inspectWork = { [facts,claim] _,text,scope,repos in
@@ -89,7 +182,7 @@ final class InvestigationFlowTests: XCTestCase {
             run.perform = { _,_,_,_ in XCTFail("Stale request"); return "" }
             desk.check.analyze(claim,desk:desk,explicit:true)
             try await Task.sleep(for:.milliseconds(235))
-            if clear { desk.check.clear() } else { desk.models.checkEnabled = false }
+            if clear { desk.check.clear() } else { desk.models.provider = .anthropic }
             try await Task.sleep(for:.milliseconds(350))
             XCTAssertFalse(run.busy)
             XCTAssertTrue(run.sources.isEmpty)

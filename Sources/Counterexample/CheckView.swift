@@ -9,6 +9,10 @@ struct CheckView: View {
     @ObservedObject var run: ReviewRun
     @State private var help = false
 
+    private var showLocalSuggestions: Bool {
+        models.provider == .apple && !run.busy && run.error.isEmpty && run.answer.isEmpty
+    }
+
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
@@ -42,17 +46,22 @@ struct CheckView: View {
                 }.frame(maxWidth:210,alignment:.leading)
                 Spacer()
                 if !check.text.isEmpty || !check.notice.isEmpty { Button("Clear") { check.clear() } }
-                Button(models.checkEnabled ? "Investigate" : "Check locally") { check.analyze(check.text,desk:desk,explicit:true) }
+                Button(models.checkAction) { check.analyze(check.text,desk:desk,explicit:true) }
                     .keyboardShortcut(.return,modifiers:.command).buttonStyle(.borderedProminent)
                     .disabled(run.busy || check.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    .popover(isPresented:$check.showingPreview) {
+                        ModelReviewView(settings:models,original:check.reviewPreview,material:check.material)
+                    }
             }
-            if models.checkEnabled {
-                let included = check.preference == "-" ? "Only this claim" : desk.workRoot == nil
-                    ? "Claim and relevant excerpts" : "Claim, relevant excerpts and matching Git evidence"
-                VStack(alignment:.leading,spacing:4) {
-                    Label(models.provider.rawValue + " · " + models.modelLabel,systemImage:"network")
-                        .lineLimit(1).truncationMode(.middle).help(models.modelLabel)
-                        .font(.callout.weight(.medium))
+            VStack(alignment:.leading,spacing:4) {
+                Label(models.provider.rawValue + " · " + models.modelLabel,
+                      systemImage:models.provider == .apple ? "laptopcomputer" : "network")
+                    .lineLimit(1).truncationMode(.middle).font(.callout.weight(.medium))
+                if !models.ready {
+                    Text("Add the API key and model ID in AI settings.").font(.callout).foregroundStyle(.secondary)
+                } else if models.provider != .apple {
+                    let included = check.preference == "-" ? "Only this claim" : desk.workRoot == nil || models.previewsCheck
+                        ? "Claim and relevant excerpts" : "Claim, relevant excerpts and matching Git evidence"
                     Text(included).font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -71,15 +80,22 @@ struct CheckView: View {
                         }
                         AdvisorStatus(run:run,settings:models)
                         if !run.answer.isEmpty {
-                            AssessmentText(run:run)
+                            if models.provider == .apple {
+                                Text(verbatim:run.answer).font(.readingBody).textSelection(.enabled)
+                            } else {
+                                AssessmentText(run:run)
+                            }
                             if let question = run.question {
                                 Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
                             }
-                        } else if models.checkEnabled {
+                        } else if !showLocalSuggestions {
                             if !check.searching && !run.busy {
-                                if run.error.isEmpty { Text("Ready to investigate. No AI assessment yet.").foregroundStyle(.secondary) }
-                                ModelReviewButton(settings:models,preview:check.reviewPreview,material:check.material)
-                                    .id(check.reviewID)
+                                if run.error.isEmpty && models.ready {
+                                    Text(models.previewsCheck ? "Preview the request before sending." : "Select Investigate to review this claim.").foregroundStyle(.secondary)
+                                } else if !run.error.isEmpty {
+                                    ModelReviewButton(settings:models,preview:check.reviewPreview,material:check.material)
+                                        .id(check.reviewID)
+                                }
                             }
                         } else if !check.searching && (check.assessment != nil || !check.question.isEmpty) {
                             HStack {
@@ -141,7 +157,7 @@ struct CheckView: View {
                 }
             }
         }
-        if !models.checkEnabled && run.answer.isEmpty {
+        if showLocalSuggestions {
             if !check.assumption.isEmpty { line("Assumption to test",check.assumption) }
             if let insight = check.insight { line("Possible exception",insight.exception) }
         }
@@ -149,7 +165,7 @@ struct CheckView: View {
         if !hits.isEmpty {
             Text("Related evidence").font(.headline)
             ForEach(hits) { hit in EvidenceLine(hit:hit) }
-        } else if !check.searching && !models.checkEnabled && check.candidates.isEmpty {
+        } else if !check.searching && showLocalSuggestions && check.candidates.isEmpty {
             Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
         }
         if !check.searching && !check.status.isEmpty && run.sources.isEmpty && !run.busy { Text(check.status).font(.callout).foregroundStyle(.secondary) }
@@ -164,7 +180,7 @@ struct CheckView: View {
             Text("Candidate projects (\(report.projectCount))").font(.headline)
             facts(report.matches)
         }
-        if !models.checkEnabled && run.answer.isEmpty && !report.notes.isEmpty && check.assessment?.verdict != .accept {
+        if showLocalSuggestions && !report.notes.isEmpty && check.assessment?.verdict != .accept {
             Divider()
             Text("What to verify").font(.headline)
             ForEach(report.notes,id:\.self) { note in Text(note).textSelection(.enabled) }
