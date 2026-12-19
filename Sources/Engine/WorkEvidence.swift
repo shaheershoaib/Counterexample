@@ -37,7 +37,7 @@ public enum WorkEvidence {
             // The remote catalog can be missing or partial. A named local family still limits author matches.
             let families = MeetingContext.identifiers(in:input,projects:folders)
             guard project != nil || families.count <= 1 else { return [] }
-            let speaker = input.firstMatch(of:#/^([\p{L} .'-]{1,60}):\s*(?i:it took me\b|i\b|my\b|we\b)/#)?.1
+            let speaker = input.firstMatch(of:#/^([\p{L} .'-]{1,60}):\s*(?i:it took me|i|my|we)(?![\p{L}\p{N}_])/#)?.1
                 .trimmingCharacters(in:.whitespaces).lowercased()
             let names = folders.filter { name in
                 if project == nil, let family = families.first, MeetingContext.key(for:name) != family { return false }

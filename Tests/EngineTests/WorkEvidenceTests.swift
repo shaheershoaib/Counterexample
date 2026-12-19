@@ -135,7 +135,11 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertFalse(docs.contains { $0.1.contains("other.tsx") })
         let missing = await WorkEvidence.inspect(root:root,claim:title.replacingOccurrences(of:"Sam:",with:"Pat:"),project:nil,repositories:repos)
         XCTAssertTrue(missing.isEmpty)
-        for label in ["Sam Grey","Al"] {
+        for phrase in ["I’ve updated","I've updated","We’re changing","We're changing","My team changed"] {
+            let result = await WorkEvidence.inspect(root:root,claim:"Sam: \(phrase) the Orchid UI with Dana.",project:nil,repositories:repos)
+            XCTAssertTrue(result.first?.1.contains("forms.tsx") == true,phrase)
+        }
+        for label in ["Sam Grey","Al","Pat"] {
             let other = await WorkEvidence.inspect(root:root,claim:"\(label): I updated the Orchid UI with Dana.",project:nil,repositories:repos)
             XCTAssertTrue(other.isEmpty,label)
         }
