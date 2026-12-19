@@ -53,16 +53,28 @@ final class DeploymentDiscoveryTests: XCTestCase {
         examples.rows.append(.init(provider:.railway,name:"other",team:"Lab",services:[.init(name:"web",status:"SUCCESS")]))
         let named = try XCTUnwrap(DeploymentDiscovery("Move Birch web app from Vercel and Railway",projects:[]))
         XCTAssertFalse(named.report(examples).matches.contains { $0.name == "other" })
-        for claim in ["Move project Jasper from Railway","Move Jasper from Railway"] {
+        for claim in ["Move project Jasper from Railway","Move Jasper from Railway","Move project Jasper-API from Railway","Move Jasper app from Railway"] {
             XCTAssertTrue(try XCTUnwrap(DeploymentDiscovery(claim,projects:[])).report(examples).matches.isEmpty)
         }
         XCTAssertNil(DeploymentDiscovery("We are hosting a birthday party.",projects:[]))
         XCTAssertNil(DeploymentDiscovery("The railway station opens at six.",projects:[]))
+        XCTAssertNil(DeploymentDiscovery("The railway workers are on strike.",projects:[]))
+        for claim in ["Move the websites to Cloudflare from Vercel","Move our web apps from Vercel","Move frontends and backends from Vercel and Railway to Cloudflare"] {
+            XCTAssertFalse(try XCTUnwrap(DeploymentDiscovery(claim,projects:[])).report(examples).matches.isEmpty)
+        }
         for claim in ["The app is on Cloudflare and should move to Vercel","Is Birch on Cloudflare or Vercel?"] {
             let report = try XCTUnwrap(DeploymentDiscovery(claim,projects:[])).report(examples)
             XCTAssertFalse(report.notes.joined().contains("Cloudflare is the requested destination"))
             XCTAssertFalse(report.question.contains("to Cloudflare"))
         }
+    }
+
+    func testDifferentProviderNameKeepsExactRepositoryService() throws {
+        let query = try XCTUnwrap(DeploymentDiscovery("Move birch-rest from Railway",projects:["birch-rest","birch-spa"]))
+        let data = DeploymentInventory(rows:[.init(provider:.railway,name:"eager-tulip",team:"Lab",
+            services:[.init(name:"birch-rest",status:"SUCCESS"),.init(name:"Redis",status:"SUCCESS")])])
+        XCTAssertEqual(query.report(data).matches.first?.name,"eager-tulip")
+        XCTAssertTrue(query.report(data).question.contains("Redis"))
     }
 
     func testNoInventedDeploymentOrDestination() throws {

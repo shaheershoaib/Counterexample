@@ -43,8 +43,9 @@ public struct DeploymentDiscovery: Sendable {
         let infrastructure = !words.isDisjoint(with:["cloudflare","frontend","frontends","backend","backends","servers","infrastructure"])
         let technical = infrastructure || !words.isDisjoint(with:["project","projects","api","service","services","app","apps","database","website","domains","frontend","backend","site","runs","running"])
         let hosting = !words.isDisjoint(with:["hosting","hosted"]) && technical
-        let railTravel = !words.isDisjoint(with:["train","station","ticket","tickets","trains","journey","passengers"])
-        guard !railTravel || technical || deployment || hosts.contains(.vercel) else { return nil }
+        if hosts == [.railway] && !technical && !deployment && !migration {
+            guard claim.contains("Railway") || !MeetingContext.identifiers(in:claim,projects:projects).isEmpty else { return nil }
+        }
         guard !hosts.isEmpty || deployment || hosting || (migration && infrastructure) else { return nil }
         providers = hosts.isEmpty ? Set(HostPlatform.allCases) : Set(hosts)
         self.manual = manual?.lowercased()
@@ -73,10 +74,16 @@ public struct DeploymentDiscovery: Sendable {
         let known = catalog + rows.map(\.name)
         let keys = Set(known.compactMap(family).filter(named))
         let labels = Set(known.filter(named).map { $0.lowercased() })
-        let services = keys.isEmpty && labels.isEmpty ? rows.filter { $0.services.contains { named($0.name) } } : []
+        let services = rows.filter { $0.services.contains { named($0.name) } }
         let selected = keys.union(services.compactMap { family($0.name) })
-        let subject = text.firstMatch(of:#/ (?:project|move|migrate|transfer|shift) (?:the )?([a-z0-9]+) (?:from|to|into|on|off) /#)
-        let unknown = subject.map { family(String($0.1)) != nil && !["all","everything","it","us","this","these","them","workloads"].contains(String($0.1)) } ?? false
+        // An unknown named subject must not inherit every visible project's infrastructure.
+        let subject = text.firstMatch(of:#/ (?:project|move|moving|migrate|migrating|transfer|shift) (.+?) (?:from|to|into|on|off) /#)
+        let broad: Set<String> = ["all","everything","it","us","our","this","these","them","the","and","or","both","every","their",
+                                  "websites","website","apps","applications","application","sites","workloads","services","systems",
+                                  "environment","environments","infrastructure","servers","databases","deployments","code","hosting"]
+        let unknown = subject?.1.split(separator:" ").contains { word in
+            !broad.contains(String(word)) && family(String(word)) != nil
+        } ?? false
         let explicit = unknown || manual != nil || !labels.isEmpty || !selected.isEmpty || !services.isEmpty
         let repeated = Set(rows.filter { $0.provider == .railway }.compactMap { family($0.name) })
             .intersection(rows.filter { $0.provider == .vercel }.compactMap { family($0.name) })
@@ -103,7 +110,7 @@ public struct DeploymentDiscovery: Sendable {
         } else if !repeated.isEmpty {
             basis = "Names shared across providers: " + repeated.sorted().joined(separator:", ") + ". Confirm which belong together."
         } else {
-            basis = "No project was named. These are visible candidates, not confirmed scope."
+            basis = "No known project name matched. Confirm which visible projects belong in scope."
         }
         func fact(_ item: Project) -> Fact {
             let source = [item.provider.rawValue,item.team,item.environment].filter { !$0.isEmpty }.joined(separator:" · ")
