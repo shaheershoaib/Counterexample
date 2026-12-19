@@ -96,6 +96,8 @@ struct Workspace: View {
                 if desk.idle {
                     Button("Start a typed meeting") { desk.surface = .live; desk.manual = true }
                     Button("Practice with an example") { desk.surface = .live; desk.reset(sample:true) }
+                }
+                if desk.canReplay {
                     Button("Replay transcript…") { desk.surface = .live; desk.modal = .replay }
                 }
                 if !desk.example && !desk.replaying && !desk.ended {

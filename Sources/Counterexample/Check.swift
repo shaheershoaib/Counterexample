@@ -99,7 +99,8 @@ final class Investigation: ObservableObject {
                   !desk.projects.contains(where:{ MeetingContext.key(for:$0) == key }) else { return nil }
         } else {
             let sameKey = desk.projects.filter { MeetingContext.key(for:$0) == key }
-            if sameKey.count > 1 { return nil }
+            guard sameKey.count == 1,
+                  MeetingContext.scope(Self.name(entry),projects:desk.projects,repositories:desk.repositories) == entry else { return nil }
         }
         return entry
     }
@@ -152,7 +153,10 @@ final class Investigation: ObservableObject {
         generation?.cancel()
         cue = result
         insight = nil
-        guard let result, useModel, OnDevice.ready, result.kind != "Possible change" else { return }
+        thinking = false
+        // Preserve precise field, count and prior-decision checks over generic model wording.
+        guard let result, ["Exception","Check behavior","Scope","Commitment","Visibility"].contains(result.kind),
+              useModel, OnDevice.ready else { return }
         thinking = true
         generation = Task { [weak self] in
             let output = try? await Self.reason(result)

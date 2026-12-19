@@ -70,7 +70,8 @@ extension Desk {
     func chooseFolder() {
         if localRoot != nil {
             localRoot = nil
-            clearSources()
+            check.invalidateEvidence()
+            if !idle { clearSources() }
             updateCatalog([])
             return
         }

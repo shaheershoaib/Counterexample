@@ -225,6 +225,19 @@ final class DeskTests: XCTestCase {
         XCTAssertFalse(desk.readyForDetection)
     }
 
+    @MainActor func testReplayRemainsAvailableWithManualSourcesOnly() {
+        let desk = Desk()
+        desk.manualSources = [("Guide","A billing phone is for invoices.")]
+        XCTAssertFalse(desk.idle)
+        XCTAssertTrue(desk.canReplay)
+        desk.draft = "In progress"
+        XCTAssertFalse(desk.canReplay)
+        desk.draft = ""
+        desk.startReplay("Is this the right phone field?")
+        XCTAssertEqual(desk.manualSources.first?.0,"Guide")
+        XCTAssertFalse(desk.canReplay)
+    }
+
     @MainActor func testDetectionCannotOverwriteManualSessionOrReplay() {
         let desk = Desk()
         desk.holdContext = true

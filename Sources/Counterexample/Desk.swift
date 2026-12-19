@@ -21,10 +21,11 @@ final class Desk: ObservableObject {
     }
     @Published var surface = Surface.live
     @Published var manual = false
-    var idle: Bool {
-        !manual && !ended && client == nil && appointment == nil && choices.isEmpty &&
+    var idle: Bool { canReplay && !manual && manualSources.isEmpty && !holdContext }
+    var canReplay: Bool {
+        draft.isEmpty && !ended && client == nil && appointment == nil && choices.isEmpty &&
             !example && !replaying && audio.status == nil && meeting.turns.isEmpty && project == nil &&
-            current.project == nil && manualSources.isEmpty && !holdContext
+            current.project == nil
     }
 
     func receive(_ selection: Selection) {

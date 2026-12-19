@@ -71,6 +71,59 @@ final class CheckTests: XCTestCase {
         XCTAssertTrue(check.cue?.hits.isEmpty == true)
     }
 
+    @MainActor func testAmbiguousAndArchivedProjectsNeedAnExplicitChoice() {
+        let desk = Desk()
+        desk.check.useModel = false
+        desk.check.fetch = { _ in ([], "") }
+        var prior = Conversation()
+        prior.project = "github:one/quillbird"
+        prior.turns = [Turn("We agreed to ship the invoice export Friday.",speaker:.others)]
+        desk.records = [prior]
+        desk.repositories = ["one/Quillbird","other/Quillbird"]
+        desk.updateCatalog([])
+        let claim = "Quillbird invoice export will ship Monday."
+        desk.check.analyze(claim,desk:desk)
+        XCTAssertNil(desk.check.scope)
+        XCTAssertTrue(desk.check.cue?.hits.isEmpty == true)
+        desk.repositories = []
+        desk.updateCatalog([])
+        desk.check.analyze(claim,desk:desk)
+        XCTAssertNil(desk.check.scope)
+        desk.check.preference = prior.project!
+        desk.check.analyze(claim,desk:desk)
+        XCTAssertEqual(desk.check.cue?.hits.first?.meetingID,prior.id)
+        XCTAssertFalse(desk.check.searching)
+    }
+
+    @MainActor func testDisconnectCancelsPendingProjectEvidence() async throws {
+        let desk = Desk()
+        desk.localRoot = FileManager.default.temporaryDirectory
+        desk.updateCatalog(["Quillbird"])
+        desk.check.useModel = false
+        desk.check.fetch = { _ in
+            try? await Task.sleep(for:.milliseconds(35))
+            return ([("Guide","The invoice export is private.")],"")
+        }
+        desk.check.analyze("Quillbird always approves the invoice export.",desk:desk)
+        XCTAssertTrue(desk.check.searching)
+        await Task.yield()
+        XCTAssertTrue(desk.idle)
+        desk.chooseFolder()
+        XCTAssertTrue(desk.idle)
+        XCTAssertTrue(desk.readyForDetection)
+        try await Task.sleep(for:.milliseconds(70))
+        XCTAssertNil(desk.check.cue)
+        XCTAssertNil(desk.check.scope)
+        XCTAssertFalse(desk.check.searching)
+    }
+
+    @MainActor func testFieldMappingKeepsTheSourceComparison() {
+        let desk = Desk()
+        desk.check.analyze("We used the wrong delivery address field.",desk:desk)
+        XCTAssertTrue(desk.check.question.contains("compare the field"))
+        XCTAssertFalse(desk.check.thinking)
+    }
+
     @MainActor func testOnDeviceCheckWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["CHECK_LOCAL_MODEL"] == "1", OnDevice.ready else { return }
         let desk = Desk()

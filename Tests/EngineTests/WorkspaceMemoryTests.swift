@@ -30,7 +30,11 @@ final class WorkspaceMemoryTests: XCTestCase {
         XCTAssertNil(reference.resolve(in:desk.records,scope:"custom:different"))
         desk.rename(source,voice:1,name:"Sam")
         XCTAssertTrue(reference.resolve(in:desk.records,scope:record.project)?.source.contains("Sam") == true)
+        desk.check.useModel = false
+        desk.check.analyze("Birch billing import will ship Monday.",desk:desk)
+        XCTAssertEqual(desk.check.cue?.hits.first?.meetingID,source)
         desk.deleteMeeting(source)
+        XCTAssertNil(desk.check.cue)
         XCTAssertNil(reference.resolve(in:desk.records,scope:record.project))
         desk.deleteMeeting(record.id)
         XCTAssertNil(desk.current.challenges)
