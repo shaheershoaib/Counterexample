@@ -4,6 +4,35 @@ import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testReviewKeepsClaimAfterLongPriorTurn() {
+        let desk = Desk()
+        desk.meeting.hear(String(repeating:"Planning. ",count:240))
+        desk.meeting.hear("The prototype took four hours.",force:true)
+        let first = desk.livePreview
+        XCTAssertTrue(first.contains("Claim\nThe prototype took four hours."))
+        XCTAssertTrue(first.contains("Planning."))
+        desk.meeting.hear("The prototype took six hours.",force:true)
+        XCTAssertTrue(desk.livePreview.contains("Claim\nThe prototype took six hours."))
+        XCTAssertNotEqual(first,desk.livePreview)
+    }
+
+    @MainActor func testReviewRejectsOtherProviderKeyInOutgoingFields() async {
+        let settings = ReviewSettings()
+        settings.provider = .openAI
+        settings.key = " open-test "
+        settings.provider = .anthropic
+        settings.key = "claude-test"
+        let run = ReviewRun()
+        run.perform = { _,_,_,_ in XCTFail("Sent a known secret"); return "unexpected" }
+        for (model,prompt) in [("claude-test-model","Check"),("open-test","Check"),("model","Check open-test")] {
+            settings.model = model
+            run.start(settings,preview:prompt)
+            await Task.yield()
+            XCTAssertFalse(run.error.isEmpty)
+            run.cancel()
+        }
+    }
+
     @MainActor func testReviewSettingsAndLiveHandoff() async throws {
         let desk = Desk()
         desk.holdContext = true

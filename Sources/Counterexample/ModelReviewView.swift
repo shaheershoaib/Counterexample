@@ -6,6 +6,13 @@ final class ReviewSettings: ObservableObject {
     @Published var provider = ModelReview.Provider.apple
     @Published private var models: [ModelReview.Provider:String] = [.openAI:"gpt-5.4-mini",.anthropic:"claude-sonnet-4-6"]
     @Published private var keys: [ModelReview.Provider:String] = [:]
+    func containsKey(in preview: String) -> Bool {
+        keys.values.contains {
+            let key = $0.trimmingCharacters(in:.whitespacesAndNewlines)
+            return !key.isEmpty && (model.contains(key) || preview.contains(key))
+        }
+    }
+
     var model: String {
         get { models[provider] ?? "" }
         set { models[provider] = newValue }
@@ -37,6 +44,10 @@ final class ReviewRun: ObservableObject {
     func start(_ settings: ReviewSettings, preview: String) {
         guard !busy else { return }
         cancel()
+        guard !settings.containsKey(in:preview) else {
+            error = "Remove the API key from the model ID or request."
+            return
+        }
         busy = true
         let provider = settings.provider, key = settings.key, model = settings.model
         task = Task { [weak self,perform] in

@@ -24,7 +24,7 @@ final class ModelReviewTests: XCTestCase {
                     return (200,Data(#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Review A"}]}]}"#.utf8))
                 }
                 XCTAssertEqual(body["messages"] as? [[String:String]],[["role":"user","content":edited]])
-                return (200,Data(#"{"content":[{"type":"text","text":"Review B"}]}"#.utf8))
+                return (200,Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"Review B"}]}"#.utf8))
             }
             let answer = try await service.review(provider:provider,model:model,apiKey:"fixture",preview:edited)
             XCTAssertEqual(answer,open ? "Review A" : "Review B")
@@ -33,7 +33,7 @@ final class ModelReviewTests: XCTestCase {
 
     func testRejectsInvalidParametersAndSafeFailure() async {
         let noCall = ModelReview { _ in XCTFail("Unexpected network"); throw CancellationError() }
-        for (model,key) in [("gpt-test",""),("gpt test","fixture"),("gpt-test","bad\nvalue")] {
+        for (model,key) in [("gpt-test",""),("gpt test","fixture"),("gpt-test","bad\nvalue"),("gpt-fixture","fixture")] {
             do {
                 _ = try await noCall.review(provider:.openAI,model:model,apiKey:key,preview:"Check this")
                 XCTFail("Invalid request")
@@ -53,12 +53,39 @@ final class ModelReviewTests: XCTestCase {
 
     func testUnsupportedNumbersInAssessmentsAreRejected() async throws {
         let model = ModelReview { _ in
-            (200,Data(#"{"content":[{"type":"text","text":"That requires 0.5 hours and costs $120."}]}"#.utf8))
+            (200,Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"That requires 0.5 hours and costs $120."}]}"#.utf8))
         }
         do {
             _ = try await model.review(provider:.anthropic,model:"claude-test",apiKey:"fixture",preview:"The prototype took 4 hours.")
             XCTFail("An ungrounded estimate was shown")
         } catch ModelReview.Failure.unsupported {}
+    }
+
+    func testClaudeMustFinishBeforeShowingAnAnswer() async throws {
+        for stop in [nil,"pause_turn","max_tokens","refusal"] {
+            let model = ModelReview { _ in
+                var reply: [String:Any] = ["content":[["type":"text","text":"Partial answer"]]]
+                reply["stop_reason"] = stop
+                return (200,try JSONSerialization.data(withJSONObject:reply))
+            }
+            do {
+                _ = try await model.review(provider:.anthropic,model:"claude-test",apiKey:"fixture",preview:"Check")
+                XCTFail("Incomplete Claude review shown")
+            } catch ModelReview.Failure.invalid {}
+        }
+    }
+
+    func testInstructionsAndCitationLabelsAreNotEvidenceForCosts() async throws {
+        let prompt = ModelReview.preview(claim:"A prototype took four hours.",evidence:["Mock orders"])
+        for cost in [1,150] {
+            let model = ModelReview { _ in
+                (200,Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"This costs $\#(cost)."}]}"#.utf8))
+            }
+            do {
+                _ = try await model.review(provider:.anthropic,model:"claude-test",apiKey:"fixture",preview:prompt)
+                XCTFail("Unsupported cost of \(cost) was shown")
+            } catch ModelReview.Failure.unsupported {}
+        }
     }
 
     func testLocalAssessmentWhenRequested() async throws {

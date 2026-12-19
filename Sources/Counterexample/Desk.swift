@@ -14,9 +14,9 @@ final class Desk: ObservableObject {
 
     var livePreview: String {
         guard let cue = meeting.cue else { return "" }
-        let context = meeting.context + [cue.trigger]
-        return ModelReview.preview(claim:context.joined(separator:"\n"),
-                                   evidence:cue.hits.map { $0.source + " · " + $0.text })
+        let context = meeting.context.map { "Earlier in this meeting: " + $0 }
+        let sources = cue.hits.map { $0.source + " · " + $0.text }
+        return ModelReview.preview(claim:cue.trigger,evidence:context + sources)
     }
     @Published var current = Conversation()
     @Published var records: [Conversation] = []
