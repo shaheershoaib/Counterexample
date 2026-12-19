@@ -122,7 +122,10 @@ final class Desk: ObservableObject {
         if let voice { nextVoice = max(nextVoice,voice + 1) }
         meeting.hear(text,force:force,speaker:speaker,voice:voice)
         if retaining && !example, let turn = meeting.turns.last {
-            if current.turns.isEmpty { current.started = callStart }
+            if current.turns.isEmpty {
+                current.started = callStart
+                if appointment == nil { current.title = current.projectLabel ?? "Meeting" }
+            }
             current.turns.append(turn)
             current.updated = Date()
         }

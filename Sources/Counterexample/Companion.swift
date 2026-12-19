@@ -12,6 +12,16 @@ extension Desk {
             .map { String($0.dropFirst(7)) })).sorted()
     }
 
+    // Archived names may veto an ambiguous match, never start a provider lookup.
+    private var knownProjects: [String] {
+        let archived = records.compactMap(\.project).compactMap { scope -> String? in
+            if scope.hasPrefix("github:") { return scope.split(separator:"/").last.map(String.init) }
+            if scope.hasPrefix("local:") { return String(scope.dropFirst(6)) }
+            return nil
+        }
+        return Array(Set(projects.map { $0.lowercased() } + archived))
+    }
+
     var availableScopes: [String] {
         let known = projects.compactMap { MeetingContext.scope($0,projects:projects,repositories:repositories) }
         return Set(known + records.compactMap(\.project)).sorted()
@@ -47,7 +57,7 @@ extension Desk {
         guard !matches.isEmpty else { return false }
         if matches.count == 1, let match = matches.first,
            MeetingContext.key(for:match) != nil,
-           MeetingContext.identifiers(in:title,projects:projects).isEmpty {
+           MeetingContext.identifiers(in:title,projects:knownProjects).isEmpty {
             setLocalProject(match)
         } else {
             move(current.id,to:nil)
@@ -205,7 +215,11 @@ extension Desk {
 
     // A shared client stem can select a channel, but cannot pick between two folders.
     func match(_ title: String) -> String? {
-        if let project = MeetingContext.match(title,projects:projects) { return project }
+        if let project = MeetingContext.match(title,projects:projects) {
+            let candidates = knownProjects + customProjects
+            guard MeetingContext.match(title,projects:candidates) == project.lowercased() else { return nil }
+            return project
+        }
         let keys = Set(projects.compactMap(MeetingContext.key))
         guard let stem = MeetingContext.match(title,projects:Array(keys)),
               !projects.contains(where:{ $0.lowercased() == stem }) else { return nil }
@@ -277,7 +291,7 @@ extension Desk {
             }
             if !online.isEmpty { foundSources += online; rebuild() }
             if !result.unavailable.isEmpty { feedback = "Unavailable: " + result.unavailable.joined(separator:", ") }
-            if foundSources.isEmpty { contextNote = "No matching sources found" }
+            if sourceNames.isEmpty { contextNote = "No matching sources found" }
         }
     }
 

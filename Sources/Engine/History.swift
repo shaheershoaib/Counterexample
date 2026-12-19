@@ -43,6 +43,10 @@ public struct Conversation: Codable, Identifiable, Equatable {
     public var saved: [String] = []
     public init() {}
 
+    public var projectLabel: String? {
+        project.map { String($0.split(separator:":",maxSplits:1).last ?? "") }
+    }
+
     public var voices: [Int] { Set(turns.compactMap(\.voice)).union(names.keys).sorted() }
 
     public func matches(_ term: String) -> Bool {

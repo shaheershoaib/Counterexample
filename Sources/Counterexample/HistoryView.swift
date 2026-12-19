@@ -29,7 +29,7 @@ struct HistoryView: View {
                         VStack(alignment:.leading,spacing:4) {
                             Text(record.title).font(.headline).lineLimit(2)
                             Text(record.started.formatted(date:.abbreviated,time:.shortened)).font(.caption)
-                            Text(record.project ?? "No linked project").font(.caption).foregroundStyle(.secondary)
+                            Text(record.projectLabel ?? "No linked project").font(.caption).foregroundStyle(.secondary)
                         }.padding(.vertical,5).tag(record.id)
                     }.listStyle(.inset).frame(width:215)
                     if let record = matches.first(where:{ $0.id == selected }) ?? matches.first {
@@ -54,9 +54,9 @@ struct HistoryView: View {
             Menu {
                 Button("Unlink project") { desk.move(record.id,to:nil) }
                 ForEach(desk.availableScopes,id:\.self) { scope in
-                    Button(scope) { desk.move(record.id,to:scope) }
+                    Button(scope.replacingOccurrences(of:"custom:",with:"Local · ").replacingOccurrences(of:"github:",with:"GitHub · ").replacingOccurrences(of:"local:",with:"Folder · ")) { desk.move(record.id,to:scope) }
                 }
-            } label: { Label(record.project ?? "Link a project",systemImage:"folder") }
+            } label: { Label(record.projectLabel ?? "Link a project",systemImage:"folder") }
             HStack {
                 TextField("New local project",text:$project)
                 Button("Link") { desk.move(record.id,to:Desk.localScope(project)); project = "" }

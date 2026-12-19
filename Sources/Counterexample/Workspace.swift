@@ -127,7 +127,7 @@ private struct MeetingBar: View {
                     }
                     if desk.projects.isEmpty { Text("No projects found") }
                 } label: {
-                    Label(desk.project ?? desk.current.project?.replacingOccurrences(of:"custom:",with:"") ?? "Project",systemImage:"folder")
+                    Label(desk.project ?? desk.current.projectLabel ?? "Project",systemImage:"folder")
                         .lineLimit(1).truncationMode(.middle)
                 }.fixedSize(horizontal:false,vertical:true).frame(maxWidth:185,alignment:.trailing)
                     .disabled(desk.ended || desk.replaying)
@@ -147,7 +147,7 @@ private struct MeetingBar: View {
             }
             if desk.checking || desk.fetching || !desk.contextNote.isEmpty {
                 Text(desk.checking ? "Checking your calendar…" : desk.fetching ? "Finding related work…" :
-                    desk.contextNote + " · " + String(desk.foundSources.count) + " sources")
+                    desk.contextNote + " · " + String(desk.sourceNames.count) + (desk.sourceNames.count == 1 ? " source" : " sources"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !desk.historyError.isEmpty { Text(desk.historyError).font(.callout).foregroundStyle(.red) }

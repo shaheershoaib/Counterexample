@@ -100,6 +100,30 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(next.current.project,"custom:atlas studio")
     }
 
+    @MainActor func testOfflineCatalogNeverLinksToNeighboringArchive() {
+        let desk = Desk()
+        var custom = Conversation(), repo = Conversation()
+        custom.project = "custom:atlas"
+        custom.turns = [Turn("We agreed the invoice export ships Friday.",speaker:.you)]
+        repo.project = "github:studio/atlas-os"
+        desk.records = [custom,repo]
+        XCTAssertTrue(desk.linkLocalMatch("Atlas OS client demo"))
+        XCTAssertNil(desk.current.project)
+        desk.hear("The invoice export ships Monday.")
+        XCTAssertTrue(desk.meeting.cue?.hits.isEmpty ?? true)
+        desk.reset()
+        repo.project = "github:studio/atlas-studio"
+        desk.records = [repo]
+        desk.repositories = ["one/Atlas"]
+        desk.projects = ["Atlas"]
+        XCTAssertNil(desk.match("Atlas Studio review"))
+        XCTAssertNil(desk.match("Atlas review"))
+        repo.project = "local:atlas-studio"
+        desk.records = [repo]
+        XCTAssertNil(desk.match("Atlas Studio review"))
+        XCTAssertEqual(desk.projects,["Atlas"])
+    }
+
     @MainActor func testRelatedProjectNamesStayDistinct() {
         let desk = Desk()
         desk.projects = ["Atlas","Atlas-Studio"]

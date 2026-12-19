@@ -22,7 +22,7 @@ public struct Recall {
         guard let scope, !scope.isEmpty else { return }
         let past = records.filter { $0.project == scope && $0.updated < before }.sorted { $0.updated < $1.updated }
         for record in past.suffix(30) {
-            let day = record.started.formatted(.iso8601.year().month().day())
+            let day = record.started.formatted(date:.abbreviated,time:.omitted)
             for (index,turn) in record.turns.enumerated() where turn.speaker != .replay {
                 let text = turn.text.lowercased()
                 let open = ["unresolved","not resolved","not decided","still need","pending","blocked","open question"].contains(where:text.contains)
