@@ -71,6 +71,28 @@ final class DeploymentDiscoveryTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(DeploymentDiscovery(input,projects:[])).report(unrelated).question.contains("pg-loader"))
     }
 
+    func testUncoveredOrContradictoryRehearsalsStillRequireAChallenge() throws {
+        let report = try XCTUnwrap(DeploymentDiscovery(input,projects:[])).report(inventory)
+        let proof = "We tested with Railway blocked, rollback preserved writes"
+        for line in [proof,proof + " but workers are non-idempotent.",proof + " with no duplicates. But we lost 4 writes."] {
+            let result = report.judged(choice:"PASS",quote:line,claim:input + " " + line)
+            XCTAssertEqual(result.verdict,.challenge,line)
+        }
+        XCTAssertEqual(report.judged(choice:"PASS",quote:proof,claim:input + " " + proof).risk,.retry)
+    }
+
+    func testRetainedBackendIsNotPartOfTheMove() throws {
+        for proposal in ["Move Birch frontend from Vercel to Cloudflare. Backend and Postgres stay on Railway.",
+                         "Move Birch frontend to Cloudflare but keep the backend on Railway."] {
+            let report = try XCTUnwrap(DeploymentDiscovery(proposal,projects:[])).report(inventory)
+            XCTAssertFalse(report.question.contains("Railway blocked"))
+            XCTAssertFalse(report.question.contains("pg-loader"))
+            // With only Railway named, its retained services give us no frontend evidence.
+            XCTAssertEqual(report.assessment.verdict,proposal.contains("Vercel") ? .accept : .unknown)
+            XCTAssertFalse(report.matches.contains { $0.source.hasPrefix("Railway") })
+        }
+    }
+
     func testNamedFamiliesServicesAndManualFilters() throws {
         for prefix in ["Birch","pg-loader"] {
             let query = try XCTUnwrap(DeploymentDiscovery(prefix + " " + input,projects:[]))

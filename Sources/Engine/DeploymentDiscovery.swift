@@ -38,12 +38,12 @@ public struct DeploymentDiscovery: Sendable {
             let statement = claim.lowercased()
             guard choice == "PASS", (15...540).contains(proof.count), claim.contains(proof),
                   !Coach.uncertain(lower), !lower.contains("?"),
-                  statement.range(of:#"\b(failed|failing|lost (?:some |new )?writes|duplicated jobs|untested|not tested)\b"#,options:.regularExpression) == nil,
+                  !Coach.contradictsRehearsal(statement),
                   ["tested","verified","rehearsed","passed"].contains(where:lower.contains) else { return assessment }
             for option in options {
                 if option.risk == .dependency && !(lower.contains("railway") && ["blocked","disabled","disconnected","offline"].contains(where:lower.contains)) { return option }
                 if option.risk == .rollback && !Coach.preservedWrites(lower) { return option }
-                if option.risk == .retry && !["no duplicate","without duplicat","idempotent","without losing writes or duplicat"].contains(where:lower.contains) { return option }
+                if option.risk == .retry && !lower.contains(#/\b(no duplicates?|without (?:losing writes or )?duplicat(?:ing|es)|idempotent)\b/#) { return option }
             }
             return Assessment(verdict:.accept,reason:"The reported rehearsal addresses the failure cases visible here. I would accept this plan on that evidence.",question:"")
         }
@@ -134,7 +134,10 @@ public struct DeploymentDiscovery: Sendable {
         }
         let found = rows.filter(matches)
         let duplicates = manual != nil && Dictionary(grouping:found,by:\.provider).values.contains { Set($0.map(\.key)).count > 1 }
-        let candidates = duplicates ? [] : found
+        // A retained backend may share a project name with the frontend being moved.
+        let retained = migration && text.contains(#/ (?:frontends?|ui|websites?) /#) &&
+            text.contains(#/ (?:keep(?:ing)? (?:the )?backends?|backends?(?: and \w+)? (?:stay|stays|remain|remains|will stay)) on railway /#)
+        let candidates = duplicates ? [] : found.filter { !retained || $0.provider != .railway }
         let others = explicit ? [] : rows.filter { !matches($0) }
         let count = Set(candidates.map(\.key)).count
         let basis: String

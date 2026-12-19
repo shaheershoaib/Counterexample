@@ -72,11 +72,11 @@ public struct Meeting {
               !["new topic","moving on","separately","unrelated","switching gears"].contains(where:lower.hasPrefix) else { return false }
         let fresh = coach.suggest(text,mode:mode)
         let prototype = topic == "Prototype estimate"
-        let aboutEstimate = prototype && ["prototype","backend","endpoint","real api","production","mock","permissions","ci ","pipeline","ui only","frontend","existing records"].contains(where:lower.contains)
+        let aboutEstimate = prototype && ["prototype","backend","endpoint","real api","production","mock","permission","ci ","pipeline","ui only","frontend","existing records"].contains(where:lower.contains)
         let response = ["he said","she said","they said","yes","no,","actually","we did","i did","it was","we tested","we confirmed","that's right","the answer"].contains(where:lower.hasPrefix) || lower.contains(" said ")
         if let fresh {
             let detail = aboutEstimate && ["Visibility","Check behavior","Exception"].contains(fresh.kind)
-            if !detail && !(response && fresh.kind == topic) { return false }
+            if !detail && !(fresh.kind == topic && (response || waiting)) { return false }
         }
         guard waiting || response || aboutEstimate else { return false }
         guard let claim = exchange?.claim ?? cue?.trigger,

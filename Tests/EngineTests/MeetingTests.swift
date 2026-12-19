@@ -112,6 +112,56 @@ final class MeetingTests: XCTestCase {
         XCTAssertTrue(m.cue?.question.contains("endpoint") == true || m.exchange?.explanation.contains("endpoint") == true)
     }
 
+    func testSameTopicAnswerKeepsTheClaim() throws {
+        var m = Meeting()
+        let claim = "The prototype took 4 hours so the real app should be that fast."
+        m.hear(claim)
+        m.hear(try XCTUnwrap(m.cue?.question),speaker:.you)
+        m.hear("Those 4 hours were only for the prototype UI.")
+        XCTAssertEqual(m.exchange?.claim,claim)
+        XCTAssertEqual(m.cue?.kind,"Follow-up")
+        m.hear("We tested the production endpoint with existing records and permissions, and CI passed.")
+        XCTAssertTrue(try XCTUnwrap(m.exchange).resolved)
+        XCTAssertNil(m.cue)
+    }
+
+    func testARewordedEndpointQuestionCannotDisplaceTheRemainingChecks() throws {
+        var m = Meeting()
+        m.hear("The prototype took 4 hours so production should be easy.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("The prototype environment.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We used the existing endpoint and the real API.")
+        let exchange = try XCTUnwrap(m.exchange)
+        let reason = "The reply confirms the real API was used. A missing validation step could block writes, requiring backend checks or CI adjustments."
+        let repeatQuestion = "Can we trace the changed field through the production save path to confirm write capability?"
+        XCTAssertFalse(Coach.canUse(Coach.Reply(reason,question:repeatQuestion),for:exchange))
+        XCTAssertTrue(Coach.canUse(Coach.Reply(reason,question:"Did CI cover a save with normal permissions?"),for:exchange))
+    }
+
+    func testLocalModelCanRecognizeAnEquivalentCompletedCheck() throws {
+        var m = Meeting()
+        m.hear("The prototype took four hours so delivery should be just as fast.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We verified the production save with an existing record, normal permissions and a green CI pipeline.")
+        let verdict = Coach.Reply("The speaker reports the complete path passed.",resolved:true)
+        XCTAssertTrue(Coach.canUse(verdict,for:try XCTUnwrap(m.exchange)))
+    }
+
+    func testCIAndPermissionsNeedTheirOwnOutcomes() throws {
+        var m = Meeting()
+        m.hear("The UI in the prototype took 4 hours so production should be quick.")
+        m.asked(try XCTUnwrap(m.cue?.question))
+        m.hear("We tested the real API, permissions and existing records. The tests passed but CI is still running.")
+        XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
+        XCTAssertTrue(try XCTUnwrap(m.cue?.question).contains("CI"))
+        XCTAssertFalse(Coach.canUse(Coach.Reply("Looks good.",resolved:true),for:try XCTUnwrap(m.exchange)))
+        m.hear("Permissions failed on one account.")
+        m.hear("CI passed.")
+        XCTAssertFalse(try XCTUnwrap(m.exchange).resolved)
+        XCTAssertTrue(try XCTUnwrap(m.cue?.question).contains("permission"))
+    }
+
     func testMaximumSourceSet() {
         var coach = Coach()
         coach.add((0..<12000).map { "Sales order \($0) maps to the expected invoice number." }.joined(separator:"\n"), source:"Sample")
