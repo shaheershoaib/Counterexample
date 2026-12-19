@@ -63,6 +63,15 @@ final class ReviewSearchTests: XCTestCase {
         XCTAssertFalse(settings.liveEnabled)
     }
 
+    func testProviderKeywordFormattingWithinTheExistingSearchBoundary() throws {
+        for input in ["LOOKUP:  booking   prototype", "LOOKUP booking, prototype", "LOOKUP booking prototype 4"] {
+            XCTAssertEqual(try ReviewSearch.query(input),"booking prototype")
+        }
+        for input in ["LOOKUP: file://private","LOOKUP: orders\nbilling","LOOKUP ../checkout","LOOKUP 1234","LOOKUP booking;run"] {
+            XCTAssertThrowsError(try ReviewSearch.query(input))
+        }
+    }
+
     func testStrictQueryAndSourceFiltering() async throws {
         for malformed in ["LOOKUP ../../keys","LOOKUP orders;curl", "LOOKUP", "LOOKUP same\nmore", "LOOKUP a b c d e f"] {
             XCTAssertThrowsError(try ReviewSearch.query(malformed))

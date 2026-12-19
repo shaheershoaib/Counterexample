@@ -12,7 +12,7 @@ struct CheckView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
-                Text("Check a claim").font(.title2.weight(.semibold))
+                Text("Check a claim").font(.readingTitle)
                 Spacer()
                 Button { help.toggle() } label: {
                     Label(check.shortcutAvailable ? Selection.shortcut : "Shortcut unavailable",systemImage:"keyboard")
@@ -20,15 +20,15 @@ struct CheckView: View {
             }
             ZStack(alignment:.topLeading) {
                 TextEditor(text:Binding(get:{ check.text },set:{ check.resetResult(); check.text = $0 }))
-                    .font(.body).scrollContentBackground(.hidden).padding(7)
+                    .font(.readingBody).lineSpacing(3).scrollContentBackground(.hidden).padding(10)
                     .accessibilityLabel("Text to investigate")
                 if check.text.isEmpty {
                     Text("Paste a statement, requirement or promise…").foregroundStyle(.secondary)
-                        .padding(.horizontal,12).padding(.vertical,8).allowsHitTesting(false)
+                        .font(.readingBody).padding(.horizontal,15).padding(.vertical,11).allowsHitTesting(false)
                 }
             }.frame(height:check.cue == nil && check.report == nil && !check.searching ? 106 : 72)
-                .background(Color(nsColor:.textBackgroundColor),in:RoundedRectangle(cornerRadius:8))
-                .overlay(RoundedRectangle(cornerRadius:8).stroke(.quaternary))
+                .background(.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:14))
+                .overlay(RoundedRectangle(cornerRadius:14).stroke(.quaternary))
             HStack {
                 Menu {
                     Button("Detect project") { setProject("") }
@@ -42,12 +42,19 @@ struct CheckView: View {
                 }.frame(maxWidth:210,alignment:.leading)
                 Spacer()
                 if !check.text.isEmpty || !check.notice.isEmpty { Button("Clear") { check.clear() } }
-                Button(models.checkEnabled ? "Investigate with " + models.provider.rawValue : "Check locally") { check.analyze(check.text,desk:desk,explicit:true) }
+                Button(models.checkEnabled ? "Investigate" : "Check locally") { check.analyze(check.text,desk:desk,explicit:true) }
                     .keyboardShortcut(.return,modifiers:.command).buttonStyle(.borderedProminent)
                     .disabled(run.busy || check.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
             if models.checkEnabled {
-                Label(check.preference == "-" ? "Only this claim will be shared." : desk.workRoot == nil ? "Shares the claim and relevant excerpts." : "Shares the claim, relevant excerpts and matching Git evidence.",systemImage:"network").font(.caption)
+                let included = check.preference == "-" ? "Only this claim" : desk.workRoot == nil
+                    ? "Claim and relevant excerpts" : "Claim, relevant excerpts and matching Git evidence"
+                VStack(alignment:.leading,spacing:4) {
+                    Label(models.provider.rawValue + " · " + models.modelLabel,systemImage:"network")
+                        .lineLimit(1).truncationMode(.middle).help(models.modelLabel)
+                        .font(.callout.weight(.medium))
+                    Text(included).font(.callout).foregroundStyle(.secondary)
+                }
             }
             if !check.notice.isEmpty {
                 Text(check.notice).font(.callout).fixedSize(horizontal:false,vertical:true)
@@ -64,9 +71,8 @@ struct CheckView: View {
                         }
                         AdvisorStatus(run:run,settings:models)
                         if !run.answer.isEmpty {
-                            Text(verbatim:run.recommendation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                            AssessmentText(run:run)
                             if let question = run.question {
-                                Text(verbatim:question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
                                 Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
                             }
                         } else if models.checkEnabled {
@@ -90,7 +96,7 @@ struct CheckView: View {
                                 Text(reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                             }
                             if !check.question.isEmpty {
-                                Text(check.question).font(.system(size:21,weight:.medium,design:.serif)).textSelection(.enabled)
+                                Text(check.question).font(.questionTitle).lineSpacing(2).textSelection(.enabled)
                             }
                         }
                         if let report = check.report {
@@ -113,29 +119,40 @@ struct CheckView: View {
             }
             Label(check.preference == "-" ? "Text only stays on until you choose a project or restart the app." : "Check stays out of Memory. Use Text only to skip project lookups.",systemImage:"lock")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(20)
+        }.padding(24)
     }
 
     @ViewBuilder private var ordinary: some View {
         if !check.candidates.isEmpty && run.sources.isEmpty && !run.busy {
-            ForEach(check.candidates,id:\.self) { scope in
-                Button { setProject(scope) } label: {
-                    Label(scope,systemImage:"folder")
-                }.buttonStyle(.borderless)
+            VStack(alignment:.leading,spacing:8) {
+                Text("Matching projects").font(.headline)
+                ForEach(check.candidates,id:\.self) { scope in
+                    Button { setProject(scope) } label: {
+                        HStack {
+                            Label(Investigation.name(scope),systemImage:"folder").lineLimit(1)
+                            Spacer()
+                            Text(scope.hasPrefix("github:")
+                                 ? "GitHub · " + String(scope.dropFirst(7).prefix { $0 != "/" })
+                                 : scope.hasPrefix("custom:") ? "Local" : "Folder")
+                                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical,3).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(scope).accessibilityLabel(scope)
+                }
             }
         }
         if !models.checkEnabled && run.answer.isEmpty {
-            line("Assumption to test",check.assumption)
+            if !check.assumption.isEmpty { line("Assumption to test",check.assumption) }
             if let insight = check.insight { line("Possible exception",insight.exception) }
         }
         let hits = check.cue?.hits ?? []
         if !hits.isEmpty {
             Text("Related evidence").font(.headline)
             ForEach(hits) { hit in EvidenceLine(hit:hit) }
-        } else if !check.searching && !models.checkEnabled {
+        } else if !check.searching && !models.checkEnabled && check.candidates.isEmpty {
             Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
         }
-        if !check.searching && !check.status.isEmpty && run.sources.isEmpty && !run.busy { Text(check.status).font(.caption).foregroundStyle(.secondary) }
+        if !check.searching && !check.status.isEmpty && run.sources.isEmpty && !run.busy { Text(check.status).font(.callout).foregroundStyle(.secondary) }
     }
 
     @ViewBuilder private func deployment(_ report: DeploymentDiscovery.Report) -> some View {

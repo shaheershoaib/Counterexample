@@ -41,7 +41,7 @@ struct Details: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Label(hit.source + (desk.example ? "" : "  ·  Line \(hit.line)"), systemImage: "doc.text")
                                     .font(.callout.weight(.semibold))
-                                Text(hit.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                Text(hit.text).font(.readingBody).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Text("Matches are references. Check the source before relying on them. " + desk.modelStatus)
@@ -63,8 +63,8 @@ struct Details: View {
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: 170)
-        }.padding(.horizontal, 18).padding(.vertical, 13)
+            }.frame(height: 152)
+        }.padding(.horizontal, 24).padding(.vertical, 14)
     }
 }
 

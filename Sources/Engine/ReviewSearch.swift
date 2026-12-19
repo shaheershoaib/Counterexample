@@ -11,12 +11,16 @@ public enum ReviewSearch {
     """ + "\n"
 
     public static func query(_ reply: String) throws -> String? {
-        guard reply.hasPrefix("LOOKUP") else { return nil }
+        let line = reply.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard line.hasPrefix("LOOKUP") else { return nil }
         guard reply.utf8.count <= 170,
-              reply.wholeMatch(of:#/LOOKUP(?: [A-Za-z][A-Za-z0-9_-]{1,30}){1,5}/#) != nil else {
-            throw ModelReview.Failure.invalid
-        }
-        return String(reply.dropFirst(7))
+              line.wholeMatch(of:#/LOOKUP:?[ \t]+[A-Za-z0-9_-]+(?:,?[ \t]+[A-Za-z0-9_-]+){0,4}/#) != nil
+        else { throw ModelReview.Failure.lookup }
+        // Durations frequently appear as separate tokens. They are not useful search keys.
+        let words = line.split { $0 == "," || $0.isWhitespace }.dropFirst().filter { !$0.allSatisfy(\.isNumber) }
+        guard !words.isEmpty, words.allSatisfy({ $0.wholeMatch(of:#/[A-Za-z][A-Za-z0-9_-]{1,30}/#) != nil })
+        else { throw ModelReview.Failure.lookup }
+        return words.joined(separator:" ")
     }
 
     public static func find(_ query: String, in documents: [(String,String)]) async throws -> String {

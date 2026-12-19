@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import CryptoKit
 @testable import Counterexample
 @testable import Engine
@@ -124,6 +125,25 @@ final class InvestigationFlowTests: XCTestCase {
             XCTAssertTrue(run.answer.isEmpty)
             XCTAssertTrue(run.sources.isEmpty)
         }
+    }
+
+    func testExpandedAssessmentFitsAlongsideMeetingControls() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.models.liveEnabled = true
+        let response = String(repeating:"A booking screen with mock data cannot establish how long the real integration takes. ", count:8) + answer
+        run.perform = { _,_,_,_ in response }
+        desk.hear(claim,speaker:.typed)
+        try await settle(run)
+        XCTAssertEqual(run.question,"Which booking actions already work for a signed-in user?")
+        desk.show(.evidence)
+        XCTAssertTrue(desk.expanded)
+        let size = NSHostingView(rootView:Workspace(desk:desk)).fittingSize
+        XCTAssertEqual(size.width,536,accuracy:1)
+        XCTAssertLessThanOrEqual(size.height,740)
+        XCTAssertGreaterThan(size.height,450)
+        desk.surface = .check
+        XCTAssertEqual(NSHostingView(rootView:Workspace(desk:desk)).fittingSize.width,size.width,accuracy:1)
     }
 
     func testOrdinaryTypedClaimOutsideRuleListGetsAnAssessment() async throws {
@@ -263,16 +283,66 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(run.searchedWork)
     }
 
+    func testFormattedJudgmentSurvivesAnOptionalQuestion() async throws {
+        for speaker in [Speaker.typed, .others, .you] {
+            let desk = desk()
+            let check = speaker == .you
+            desk.manual = true
+            desk.models.liveEnabled = true
+            let run = check ? desk.models.checkRun : desk.models.live
+            run.perform = { _,_,_,_ in
+                "The edit used a mock API [R1, R2].\n\nThe existing calendar may already support viewing.\n\nQuestion: What concrete test validates one changed field against the production save endpoint?"
+            }
+            if check { desk.check.analyze(claim,desk:desk,explicit:true) }
+            else { desk.hear(claim,speaker:speaker) }
+            try await settle(run)
+            XCTAssertEqual(run.requests.count,1)
+            XCTAssertEqual(run.recommendation,"The edit used a mock API [R1] [R2]. The existing calendar may already support viewing.")
+            XCTAssertNil(run.question)
+            XCTAssertEqual(run.error,"")
+        }
+    }
+
+    func testSingleLineQuestionAndSearchFailureAreDistinguishable() async throws {
+        let desk = desk(), run = desk.models.checkRun
+        run.perform = { _,_,_,_ in "The change only exercises the demo [R1]. Does the app already return these records?" }
+        desk.check.analyze(claim,desk:desk,explicit:true)
+        try await settle(run)
+        XCTAssertEqual(run.question,"Does the app already return these records?")
+        XCTAssertEqual(run.recommendation,"The change only exercises the demo [R1].")
+        for (response,fragment) in [("LOOKUP billing","search"),("Only a lead [R99].","source"),
+                                    ("What else should we ask?","assessment"),("The edit is safe.","citation")] {
+            run.perform = { _,_,_,_ in response }
+            desk.check.analyze(claim,desk:desk,explicit:true)
+            try await settle(run)
+            XCTAssertTrue(run.answer.isEmpty)
+            XCTAssertTrue(run.error.localizedCaseInsensitiveContains(fragment),run.error)
+            XCTAssertFalse(run.error.contains("model ID"))
+        }
+    }
+
     func testSignedInReviewWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_SIGNED_IN_REVIEW"] == "1", env["CI"] == nil,
               let root = env["REVIEW_ROOT"], let text = env["REVIEW_CLAIM"] else { return }
-        let desk = Desk(), run = desk.models.checkRun
+        let prior = env["REVIEW_PRIOR_TURN"]
+        let desk = Desk(), run = prior == nil ? desk.models.checkRun : desk.models.live
         desk.workRoot = URL(fileURLWithPath:root)
         desk.repositories = await Task.detached { ConnectedSources.catalog() }.value
         desk.updateCatalog([])
+        if let prior {
+            desk.manual = true
+            desk.retaining = false
+            desk.project = desk.match(prior)
+            desk.hear(prior)
+            desk.manualSources = [("Demo notes","The design update touched a prototype. Confirm the scope of the changes.")]
+            desk.rebuild()
+            while desk.indexing { try await Task.sleep(for:.milliseconds(10)) }
+            desk.models.liveEnabled = true
+        }
         let start = Date()
-        desk.check.analyze(text,desk:desk,explicit:true)
+        if prior == nil { desk.check.analyze(text,desk:desk,explicit:true) }
+        else { desk.hear(text) }
         for _ in 0..<600 where run.busy || desk.check.searching { try await Task.sleep(for:.milliseconds(100)) }
         print("Signed-in review", -start.timeIntervalSinceNow, run.requests.count, run.sources.count, run.error)
         print(run.sources.joined(separator:"\n"),run.answer,separator:"\n")

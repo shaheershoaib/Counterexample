@@ -20,8 +20,9 @@ public struct ModelReview {
         case codex = "Codex", apple = "Apple Intelligence", openAI = "OpenAI", anthropic = "Claude"
     }
 
-    public enum Failure: LocalizedError {
+    public enum Failure: String, LocalizedError {
         case unavailable, settings, prompt, connection, unauthorized, limit, invalid, unsupported
+        case lookup, searchUnavailable, repeatedSearch, noJudgment, missingCitation, sensitive, tooLong
         public var errorDescription: String? {
             switch self {
             case .unavailable: return "Apple Intelligence is unavailable. Check its settings or use the quick question."
@@ -31,7 +32,14 @@ public struct ModelReview {
             case .unauthorized: return "The provider declined access. Check your API key and model permissions."
             case .limit: return "The provider reported a usage limit. Check your account before retrying."
             case .unsupported: return "The answer used a figure or source I couldn't verify. I withheld it."
-            case .invalid: return "No complete assessment returned. Check your model ID or shorten the request."
+            case .lookup: return "The model requested an invalid search. No further context was sent."
+            case .searchUnavailable: return "The model requested a search without available sources or permission."
+            case .repeatedSearch: return "The model requested a second search. Only one is allowed per review."
+            case .noJudgment: return "The model returned no assessment. Try reviewing the current claim again."
+            case .missingCitation: return "The assessment lacked a citation to the Git evidence. I withheld it."
+            case .sensitive: return "The reply may contain sensitive text. I withheld it."
+            case .tooLong: return "The reply exceeded the review length limit. I withheld it."
+            case .invalid: return "The provider returned an incomplete response. Try the review again."
             }
         }
     }
@@ -83,8 +91,8 @@ public struct ModelReview {
             guard Self.shareable(preview) else { throw Failure.prompt }
             let result = try await CodexReview.run(preview,model:model)
             try Task.checkCancellation()
-            _ = try ReviewSearch.query(result)
-            guard !result.isEmpty, Self.shareable(result) else { throw Failure.invalid }
+            guard Self.shareable(result) else { throw Failure.sensitive }
+            if try ReviewSearch.query(result) != nil { return result }
             return try Self.checked(result,against:preview)
         }
         if provider == .apple {
@@ -143,7 +151,7 @@ public struct ModelReview {
         let text = parts.filter { $0["type"] as? String == (open ? "output_text" : "text") }
             .compactMap { $0["text"] as? String }.joined(separator:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty, !text.contains(key) else { throw Failure.invalid }
-        _ = try ReviewSearch.query(text)
+        if try ReviewSearch.query(text) != nil { return text }
         return try Self.checked(text,against:preview)
     }
 
@@ -152,7 +160,39 @@ public struct ModelReview {
             !text.contains(#/(?i)\bsk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|authorization|[\w.+-]+@[\w.-]+|\b(?:pin|passcode|meeting id)\s*[:=]?\s*\d/#)
     }
 
-    private static func checked(_ answer: String, against preview: String) throws -> String {
+    private static func separateLabels(_ text: String) -> String {
+        text.replacing(#/\[[A-Z]\d*(?:,\s*[A-Z]\d*)+\]/#) { group in
+            group.0.dropFirst().dropLast().split(separator:",").map {
+                "[" + $0.trimmingCharacters(in:.whitespaces) + "]"
+            }.joined(separator:" ")
+        }
+    }
+
+    // Keep the judgment independent of line wrapping and the optional spoken question.
+    public static func assessment(_ text: String, citations: Set<String>, work: Set<String>) throws -> String {
+        guard text.count <= 900 else { throw Failure.tooLong }
+        guard shareable(text) else { throw Failure.sensitive }
+        var lines = separateLabels(text).split(whereSeparator:\.isNewline).map {
+            $0.trimmingCharacters(in:.whitespaces)
+        }.filter { !$0.isEmpty }
+        var question: String?
+        if let last = lines.last, last.contains("?") {
+            lines.removeLast()
+            let split = last.matches(of:#/[.!]\s+/#).last?.range.upperBound ?? last.startIndex
+            if split > last.startIndex { lines.append(String(last[..<split]).trimmingCharacters(in:.whitespaces)) }
+            let phrase = String(last[split...]).replacing(#/^(?i:question|ask next|ask):\s*/#,with:"")
+            if let clean = OnDevice.clean(phrase), Coach.natural(clean), !clean.contains("[") { question = clean }
+        }
+        let judgment = lines.joined(separator:" ")
+        guard !judgment.isEmpty, !judgment.contains("?") else { throw Failure.noJudgment }
+        let labels = Set(judgment.matches(of:#/\[[^\]\n]+\]/#).map { String($0.0) })
+        guard labels.isSubset(of:citations.union(work)) else { throw Failure.unsupported }
+        guard work.isEmpty || !labels.isDisjoint(with:work) else { throw Failure.missingCitation }
+        return [judgment,question].compactMap { $0 }.joined(separator:"\n")
+    }
+
+    private static func checked(_ response: String, against preview: String) throws -> String {
+        let answer = separateLabels(response)
         func numbers(_ value: String) -> Set<String> {
             Set(value.matches(of:#/\d+(?:[.,]\d+)*/#).map { String($0.0) })
         }

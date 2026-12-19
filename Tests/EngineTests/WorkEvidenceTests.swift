@@ -123,6 +123,23 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertTrue(result.first?.0.contains("birch-web") == true)
     }
 
+    func testFirstPersonSpeakerTakesPrecedenceOverCollaborators() async throws {
+        try fixture(repos[0],files:["prototype/forms.tsx":""])
+        try fixture(repos[1],files:["prototype/other.tsx":""],author:"Dana Doe")
+        try fixture(repos[3],files:["prototype/other.tsx":""])
+        let start = Date()
+        let title = "Sam: It took me 4 hours to update the UI with what Dana and Lee had.\nTyped: Orchid UI updates seem quick."
+        let docs = await WorkEvidence.inspect(root:root,claim:title,project:nil,repositories:repos)
+        XCTAssertLessThan(-start.timeIntervalSinceNow,3)
+        XCTAssertTrue(docs.first?.1.contains("forms.tsx") == true)
+        XCTAssertFalse(docs.contains { $0.1.contains("other.tsx") })
+        let missing = await WorkEvidence.inspect(root:root,claim:title.replacingOccurrences(of:"Sam:",with:"Pat:"),project:nil,repositories:repos)
+        XCTAssertTrue(missing.isEmpty)
+        try fixture(repos[2],files:["prototype/more.tsx":""],author:"Sam Grey")
+        let ambiguous = await WorkEvidence.inspect(root:root,claim:title,project:nil,repositories:repos)
+        XCTAssertTrue(ambiguous.isEmpty)
+    }
+
     func testLocalWorkWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_CONNECTIONS"] == "1", let path = env["CHECK_WORK_ROOT"], let claim = env["CHECK_WORK_CLAIM"],

@@ -100,18 +100,21 @@ public enum MeetingContext {
     public static func repositories(_ projects: [String], root: URL) -> [String] {
         let known = Set(self.projects(root:root))
         return projects.prefix(4).compactMap { project in
-            guard known.contains(project),
-                  let config = read(root.appendingPathComponent(project).appendingPathComponent(".git/config")) else { return nil }
-            var origin = false
-            for line in config.components(separatedBy:.newlines) {
-                let value = line.trimmingCharacters(in:.whitespaces)
-                if value.hasPrefix("[") { origin = value == "[remote \"origin\"]" }
-                guard origin, let capture = value.wholeMatch(of: #/^url\s*=\s*(?:https://github\.com/|git@github\.com:)([A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]+)$/#) else { continue }
-                let repo = String(capture.1)
-                return repo.hasSuffix(".git") ? String(repo.dropLast(4)) : repo
-            }
-            return nil
+            known.contains(project) ? repository(in:root.appendingPathComponent(project)) : nil
         }
+    }
+
+    static func repository(in folder: URL) -> String? {
+        guard let config = read(folder.appendingPathComponent(".git/config")) else { return nil }
+        var origin = false
+        for line in config.components(separatedBy:.newlines) {
+            let value = line.trimmingCharacters(in:.whitespaces)
+            if value.hasPrefix("[") { origin = value == "[remote \"origin\"]" }
+            guard origin, let capture = value.wholeMatch(of: #/^url\s*=\s*(?:https://github\.com/|git@github\.com:)([A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]+)$/#) else { continue }
+            let repo = String(capture.1)
+            return repo.hasSuffix(".git") ? String(repo.dropLast(4)) : repo
+        }
+        return nil
     }
 
     private static func read(_ url: URL) -> String? {

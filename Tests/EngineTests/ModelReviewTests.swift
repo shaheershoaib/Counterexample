@@ -74,7 +74,7 @@ final class ModelReviewTests: XCTestCase {
                     let value = try await service.review(provider:provider,model:"test",apiKey:"fixture",preview:ReviewSearch.offer + "Check")
                     XCTAssertEqual(text,"LOOKUP refunds")
                     XCTAssertEqual(value,text)
-                } catch ModelReview.Failure.invalid { XCTAssertEqual(text,"LOOKUP ./notes") }
+                } catch ModelReview.Failure.lookup { XCTAssertEqual(text,"LOOKUP ./notes") }
             }
         }
     }

@@ -16,7 +16,15 @@ private struct FloatWindow: NSViewRepresentable {
     }
 }
 
+extension Font {
+    static let readingTitle = Font.system(size:25,weight:.medium,design:.serif)
+    static let questionTitle = Font.system(size:23,weight:.medium,design:.serif)
+    static let readingBody = Font.system(size:14)
+}
+
 struct Workspace: View {
+    static let panelWidth: CGFloat = 536
+    @State private var readingHeight: CGFloat = 245
     @ObservedObject var desk: Desk
     @State private var showingAgenda = false
     @State private var confirmReset = false
@@ -69,7 +77,7 @@ struct Workspace: View {
             }
         }
         .background(Color(nsColor:.windowBackgroundColor))
-        .frame(width:desk.surface == .memory ? 790 : desk.surface == .check ? 494 : 464)
+        .frame(width:desk.surface == .memory ? 844 : Self.panelWidth)
         .background(FloatWindow(pin:desk.pinned))
         .tint(ink)
         .sheet(isPresented:$desk.showingSettings) { AdvisorSettings(desk:desk,settings:desk.models) }
@@ -91,17 +99,18 @@ struct Workspace: View {
     }
 
     private var header: some View {
-        HStack(spacing:12) {
-            ForEach(Desk.Surface.allCases,id:\.self) { tab in
-                Button { desk.surface = tab } label: {
-                    Label(tab.rawValue,systemImage:tab.icon)
-                        .font(.system(size:13,weight:desk.surface == tab ? .semibold : .regular))
-                        .foregroundStyle(desk.surface == tab ? ink : Color.secondary)
-                        .padding(.horizontal,6).frame(height:46).contentShape(Rectangle())
-                        .overlay(alignment:.bottom) {
-                            if desk.surface == tab { Rectangle().fill(ink).frame(height:2) }
-                        }
-                }.buttonStyle(.plain).accessibilityAddTraits(desk.surface == tab ? .isSelected : [])
+        HStack(spacing:14) {
+            HStack(spacing:2) {
+                ForEach(Desk.Surface.allCases,id:\.self) { tab in
+                    Button { desk.surface = tab } label: {
+                        Label(tab.rawValue,systemImage:tab.icon)
+                            .font(.system(size:13,weight:desk.surface == tab ? .semibold : .regular))
+                            .foregroundStyle(desk.surface == tab ? Color.primary : .secondary)
+                            .padding(.horizontal,11).frame(height:30)
+                            .background(desk.surface == tab ? Color.primary.opacity(0.09) : .clear,in:Capsule())
+                            .contentShape(Capsule())
+                    }.buttonStyle(.plain).accessibilityAddTraits(desk.surface == tab ? .isSelected : [])
+                }
             }
             Spacer(minLength:2)
             if !desk.note.isEmpty { Text(desk.note).font(.caption).foregroundStyle(ink).lineLimit(1) }
@@ -139,12 +148,12 @@ struct Workspace: View {
                 Button("Quit Counterexample") { NSApp.terminate(nil) }.keyboardShortcut("q",modifiers:.command)
             } label: { Image(systemName:"ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Options")
-        }.padding(.horizontal,16)
+        }.padding(.horizontal,16).padding(.vertical,10).tint(.secondary)
     }
 
     @ViewBuilder private var live: some View {
         if desk.idle {
-            VStack(alignment:.leading,spacing:14) {
+            VStack(alignment:.leading,spacing:18) {
                 HStack(spacing:8) {
                     Image(systemName:desk.paused ? "pause.circle" : "waveform").foregroundStyle(ink)
                     Text(desk.paused ? "Detection paused" : "Watching for calls")
@@ -153,10 +162,10 @@ struct Workspace: View {
                 }.font(.callout.weight(.medium))
                 VStack(alignment:.leading,spacing:7) {
                     Text(desk.paused ? "Start when you’re ready" : "Ready for your next meeting")
-                        .font(.system(size:24,weight:.medium,design:.serif))
-                    Text(desk.paused ? "Resume detection to get a prompt when a call starts." : "When a call starts, you’ll get a prompt to listen. Questions and evidence will appear here.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                }.padding(.vertical,4)
+                        .font(.readingTitle)
+                    Text(desk.paused ? "Resume detection to get a prompt when a call starts." : "When a call starts, choose whether to listen. You’ll see questions and supporting evidence here.")
+                        .font(.readingBody).lineSpacing(3).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 HStack(spacing:12) {
                     if desk.paused {
                         Button("Resume detection") { desk.toggleDetection() }.buttonStyle(.borderedProminent)
@@ -172,7 +181,7 @@ struct Workspace: View {
                 if !desk.feedback.isEmpty { Text(desk.feedback).font(.callout).foregroundStyle(.secondary) }
                 if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
                 if let problem = audio.problem { Text(problem).foregroundStyle(.red) }
-            }.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(Color(nsColor:.textBackgroundColor))
+            }.padding(24).frame(maxWidth:.infinity,alignment:.leading)
             Divider()
             HStack {
                 if let recent = desk.records.first {
@@ -184,20 +193,50 @@ struct Workspace: View {
                 }
                 Spacer()
                 Button("Start a typed meeting") { desk.manual = true }
-            }.buttonStyle(.borderless).font(.callout).padding(.horizontal,20).padding(.vertical,14)
+            }.buttonStyle(.borderless).font(.callout.weight(.medium)).padding(.horizontal,24).padding(.vertical,16)
         } else {
-            if !desk.example && !desk.replaying {
-                MeetingBar(desk:desk,ink:ink)
-                Divider()
+            // Only the reading area scrolls. Keep the panes and meeting controls within reach.
+            let available = min(NSScreen.main?.visibleFrame.height ?? 800,800)
+            let reserved: CGFloat = (desk.expanded ? 494 : 282) + (desk.callPrompt == nil ? 0 : 70)
+            ScrollView {
+                VStack(spacing:0) {
+                    if !desk.example && !desk.replaying && !desk.ended {
+                        MeetingBar(desk:desk,ink:ink)
+                    }
+                    Focus(desk:desk,audio:audio,run:desk.models.live,settings:desk.models,ink:ink)
+                }
             }
-            Focus(desk:desk,audio:audio,run:desk.models.live,settings:desk.models,ink:ink)
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for:CGFloat.self) { ceil($0.contentSize.height) } action: { _,height in
+                if height > 0 { readingHeight = height }
+            }
+            .frame(height:min(readingHeight,max(120,available - reserved)))
+            Divider()
+            detailBar
             Divider()
             if desk.expanded { Details(desk:desk); Divider() }
             Controls(desk:desk,audio:audio,confirmReset:$confirmReset)
         }
     }
-}
 
+    private var detailBar: some View {
+        HStack(spacing: 16) {
+            Button {
+                desk.show(.evidence)
+            } label: {
+                Label("Evidence \(desk.meeting.cue?.hits.count ?? 0)", systemImage: "text.book.closed")
+            }
+            Button { desk.show(.transcript) } label: { Label("Transcript", systemImage: "text.alignleft") }
+            Button { desk.show(.saved) } label: { Label("Saved \(desk.meeting.saved.count)", systemImage: "bookmark") }
+            Spacer()
+            if desk.expanded {
+                Button { desk.expanded = false } label: { Image(systemName: "chevron.up") }
+                    .accessibilityLabel("Collapse")
+            }
+        }.font(.callout.weight(.medium)).buttonStyle(.borderless)
+        .padding(.horizontal,24).padding(.vertical,12)
+    }
+}
 
 private struct MeetingBar: View {
     @ObservedObject var desk: Desk
@@ -207,8 +246,7 @@ private struct MeetingBar: View {
             HStack(spacing:8) {
                 Image(systemName:desk.paused ? "pause.circle" : desk.client == nil ? "waveform" : "phone.fill")
                     .foregroundStyle(ink)
-                Text(desk.ended ? "Call ended" : desk.replaying ? "Transcript replay" :
-                        desk.paused ? "Detection paused" : desk.client.map { "Call in " + $0 } ?? (desk.manual ? "Typed meeting" : "Manual meeting"))
+                Text(desk.paused ? "Detection paused" : desk.client.map { "Call in " + $0 } ?? (desk.manual ? "Typed meeting" : "Manual meeting"))
                     .font(.callout.weight(.medium))
                 Spacer()
                 if desk.fetching || desk.checking { ProgressView().controlSize(.small) }
@@ -225,7 +263,6 @@ private struct MeetingBar: View {
                     Label(desk.project ?? desk.current.projectLabel ?? "Project",systemImage:"folder")
                         .lineLimit(1).truncationMode(.middle)
                 }.fixedSize(horizontal:false,vertical:true).frame(maxWidth:185,alignment:.trailing)
-                    .disabled(desk.ended || desk.replaying)
                     .help("Choose a project or turn off automatic sources")
                     .accessibilityLabel("Project")
             }
@@ -246,16 +283,14 @@ private struct MeetingBar: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !desk.historyError.isEmpty { Text(desk.historyError).font(.callout).foregroundStyle(.red) }
-            if !desk.ended && desk.meeting.replayPosition == 0 {
-                if desk.meeting.turns.isEmpty {
-                    Toggle("Save in Memory on this Mac",isOn:$desk.retaining).font(.caption)
-                } else if !desk.retaining || desk.historyError.isEmpty {
-                    Label(desk.retaining ? "Saving to Memory" : "Memory off for this meeting",
-                          systemImage:desk.retaining ? "lock" : "eye.slash").font(.caption).foregroundStyle(.secondary)
-                }
+            if desk.meeting.turns.isEmpty {
+                Toggle("Save in Memory on this Mac",isOn:$desk.retaining).font(.callout)
+            } else if !desk.retaining || desk.historyError.isEmpty {
+                Label(desk.retaining ? "Saving to Memory" : "Memory off for this meeting",
+                      systemImage:desk.retaining ? "lock" : "eye.slash").font(.callout).foregroundStyle(.secondary)
             }
             if !desk.feedback.isEmpty { Text(desk.feedback).font(.caption).foregroundStyle(.secondary) }
-        }.padding(.horizontal,18).padding(.vertical,10)
+        }.padding(.horizontal,24).padding(.top,16)
     }
 }
 
@@ -314,16 +349,20 @@ private struct Focus: View {
                 Toggle("Use " + settings.provider.rawValue + " for this meeting",isOn:$settings.liveEnabled)
                     .toggleStyle(.switch).controlSize(.small)
                 if !settings.liveEnabled {
-                    Text("Off. Enabling shares new claims, replies, recent context and matching evidence.").font(.caption).foregroundStyle(.secondary)
+                    Text("Turning this on shares new claims, replies, recent context and matching evidence.").font(.caption).foregroundStyle(.secondary)
                 }
             }
             AdvisorStatus(run:run,settings:settings)
-            if !run.answer.isEmpty {
-                Text(verbatim:run.recommendation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                if let question = run.question {
-                    Text(verbatim:question).font(.system(size:22,weight:.medium,design:.serif))
-                        .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            if desk.ended {
+                Text("Meeting ended").font(.readingTitle)
+                if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
+                if !desk.meeting.turns.isEmpty {
+                    Text(desk.records.contains { $0.id == desk.current.id }
+                         ? "Saved in Memory on this Mac." : "This conversation will clear when you choose Done.")
+                        .foregroundStyle(.secondary)
                 }
+            } else if !run.answer.isEmpty {
+                AssessmentText(run:run)
                 HStack {
                     if let question = run.question {
                         Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
@@ -349,13 +388,13 @@ private struct Focus: View {
                     Text((desk.meeting.cueTurn.map { $0.label(desk.meeting.names) + " · " } ?? "") + cue.trigger).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                         .help(cue.trigger).textSelection(.enabled)
                 }.font(.callout)
-                if let explanation = desk.meeting.exchange?.explanation ?? cue.rationale {
-                    Text(explanation).font(.callout).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                }
                 Text(desk.wording)
-                    .font(.system(size: 22, weight: .medium, design: .serif))
+                    .font(.questionTitle)
                     .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+                if let explanation = desk.meeting.exchange?.explanation ?? cue.rationale {
+                    Text(explanation).font(.readingBody).lineSpacing(3).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                }
                 if let hit = cue.hits.first {
                     Button { desk.show(.evidence) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -423,15 +462,12 @@ private struct Focus: View {
                 }
             } else {
                 if audio.status == nil && desk.meeting.history.isEmpty {
-                    Text(desk.ended ? "Meeting ended" : desk.client != nil ? "Call detected" : desk.manual ? "Typed meeting" : "Ready when you are")
-                        .font(.system(size:23,weight:.medium,design:.serif))
-                    if !desk.ended {
-                        Text(desk.manual ? "Add what someone said below. Audio is off." : "Audio is off. Choose Listen to include both sides of the call.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                    }
+                    Text(desk.manual ? "What came up?" : "Ready when you are").font(.readingTitle)
+                    Text(desk.manual ? "Add a claim, estimate or reply below. Audio is off." : "Audio is off. Choose Listen to include both sides of the call.")
+                        .font(.readingBody).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 } else {
                     Text(audio.status == nil ? "No open question" : "Listening for a question")
-                        .font(.system(size: 21, weight: .medium, design: .serif))
+                        .font(.readingTitle)
                     Text(desk.meeting.turns.last.map { $0.label(desk.meeting.names) + " · " + $0.text } ?? "Speak or play meeting audio to begin.")
                         .foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
                     if !desk.meeting.history.isEmpty {
@@ -442,24 +478,9 @@ private struct Focus: View {
             if !audio.partial.isEmpty {
                 Text(audio.partial).lineLimit(2).foregroundStyle(.secondary).font(.caption)
             }
-            HStack(spacing: 16) {
-                Button {
-                    desk.show(.evidence)
-                } label: {
-                    Label("Evidence \(desk.meeting.cue?.hits.count ?? 0)", systemImage: "text.book.closed")
-                }
-                Button { desk.show(.transcript) } label: { Label("Transcript", systemImage: "text.alignleft") }
-                Button { desk.show(.saved) } label: { Label("Saved \(desk.meeting.saved.count)", systemImage: "bookmark") }
-                Spacer()
-                if desk.expanded {
-                    Button { desk.expanded = false } label: { Image(systemName: "chevron.up") }
-                        .accessibilityLabel("Collapse")
-                }
-            }.font(.callout).buttonStyle(.borderless)
         }
-        .padding(18)
+        .padding(.horizontal,24).padding(.vertical,18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .textBackgroundColor))
     }
 }
 
@@ -522,13 +543,16 @@ private struct Controls: View {
                     }.keyboardShortcut("n",modifiers:.command)
                 }
                 if desk.manual {
-                    HStack {
+                    HStack(spacing:10) {
                         TextField(desk.meeting.exchange.map { $0.reply == nil ? "What was their answer?" : "Add another detail or a new topic" } ?? "What did someone say?",text:$desk.draft)
-                            .textFieldStyle(.roundedBorder).onSubmit { desk.submit() }
-                        Button("Add") { desk.submit() }.disabled(desk.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    }
+                            .font(.readingBody).textFieldStyle(.plain).onSubmit { desk.submit() }
+                        Button("Add") { desk.submit() }.buttonStyle(.borderedProminent)
+                            .disabled(desk.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }.padding(.leading,14).padding(.trailing,7).padding(.vertical,7)
+                        .background(.primary.opacity(0.05),in:Capsule())
+                        .overlay(Capsule().stroke(.quaternary))
                 }
             }
-        }.padding(.horizontal,18).padding(.vertical,13)
+        }.padding(.horizontal,24).padding(.vertical,14)
     }
 }

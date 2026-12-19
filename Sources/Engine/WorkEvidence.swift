@@ -37,6 +37,8 @@ public enum WorkEvidence {
             // The remote catalog can be missing or partial. A named local family still limits author matches.
             let families = MeetingContext.identifiers(in:input,projects:folders)
             guard project != nil || families.count <= 1 else { return [] }
+            let speaker = input.firstMatch(of:#/^(?i:([\p{L}'-]{3,40})(?: [\p{L}'-]{2,40})?):\s*(?i:it took me\b|i\b|i['’]ve\b|my\b|we\b)/#)?.1.lowercased()
+            let authors = speaker.map { Set([$0]) } ?? words
             let names = folders.filter { name in
                 if project == nil, let family = families.first, MeetingContext.key(for:name) != family { return false }
                 let matches = catalog.filter { $0.lowercased().split(separator:"/").last.map(String.init) == name.lowercased() }
@@ -45,7 +47,7 @@ public enum WorkEvidence {
                       !name.contains(#/(?i)\b(?:archive[d]?|backup|copy|old|worktree[s]?)\b/#),
                       MeetingContext.excerpt(name) == name,
                       safeRepository(name),
-                      let origin = MeetingContext.repositories([name],root:root).first?.lowercased(),
+                      let origin = MeetingContext.repository(in:root.appendingPathComponent(name))?.lowercased(),
                       origin.split(separator:"/").last.map(String.init) == name.lowercased() else { return false }
                 return catalog.isEmpty || matches.first?.lowercased() == origin
             }
@@ -54,7 +56,7 @@ public enum WorkEvidence {
             var changes: [Change] = []
             for name in candidates {
                 guard let log = git(name,["log","--no-merges","-512","--no-show-signature","--no-notes","--no-decorate",
-                    "--no-color","--format=%H%x09%as%x09%an","refs/remotes/origin/HEAD","--"]) else { continue }
+                    "--no-color","--format=%H%x09%as%x09%an","refs/remotes/origin/HEAD","--"]) else { return [] }
                 var matches = 0
                 for row in log.split(separator:"\n") {
                     let fields = row.split(separator:"\t").map(String.init)
@@ -62,12 +64,12 @@ public enum WorkEvidence {
                           fields[1].wholeMatch(of:#/\d{4}-\d{2}-\d{2}/#) != nil,
                           fields[2].wholeMatch(of:#/[\p{L} .'-]{3,60}/#) != nil,
                           let first = fields[2].lowercased().split(separator:" ").first, first.count >= 3,
-                          words.contains(String(first)), !["the","app","team","user","demo","test","support","admin","build","dev","bot","will","may","can"].contains(String(first))
+                          authors.contains(String(first)), !["the","app","team","user","demo","test","support","admin","build","dev","bot","will","may","can"].contains(String(first))
                     else { continue }
                     matches += 1
                     guard matches <= 6 else { break }
                     guard let paths = git(name,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
-                            "--no-textconv","--name-only","--diff-filter=AM",fields[0],"--"]) else { continue }
+                            "--no-textconv","--name-only","--diff-filter=AM",fields[0],"--"]) else { return [] }
                     let ui = paths.split(separator:"\n").map(String.init).filter { path in
                         path.contains(#/(?i)\.(tsx|jsx|vue|svelte|css|scss|html|swift|dart)$/#) && safePath(path) &&
                         (words.isDisjoint(with:["prototype","mockup","demo"]) || (name + "/" + path).contains(#/(?i)\b(prototype|demo|mockup|studio)\b/#))
@@ -77,8 +79,7 @@ public enum WorkEvidence {
                     }
                 }
             }
-            guard active, let first = changes.first, changes.allSatisfy({ $0.name == first.name && $0.author == first.author }),
-                  let files = tree(first.name,first.sha) else { return [] }
+            guard active, let first = changes.first, changes.allSatisfy({ $0.name == first.name && $0.author == first.author }) else { return [] }
             var result: [(String,String)] = []
             for change in changes.prefix(2) {
                 let paths = change.files.prefix(2).joined(separator:", ")
@@ -86,6 +87,7 @@ public enum WorkEvidence {
                 result.append(("Git \(change.name) @ \(change.sha.prefix(8))",
                                "\(change.date) author match \(matched) changed UI files including \(paths). Sample only. Effort unknown."))
             }
+            guard let files = tree(first.name,first.sha) else { return result }
             let source = "\(first.name) @ \(first.sha.prefix(8))"
             if let api = apiEvidence(first,tree:files) { result.append(("API \(source)",api)) }
             let workflows = files.filter { $0.hasPrefix(".github/workflows/") && $0.contains(#/(?i)(?:check|ci|build|deploy)[^/]*\.ya?ml$/#) }
@@ -102,7 +104,7 @@ public enum WorkEvidence {
                     if let related = relatedEvidence(other,topics:topics) { result.append(related) }
                 }
             }
-            return active ? result : []
+            return result
         }
 
         func apiEvidence(_ change: Change, tree: [String]) -> String? {

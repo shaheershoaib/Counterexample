@@ -1,5 +1,6 @@
 import SwiftUI
 import Engine
+import OSLog
 
 @MainActor
 final class ReviewSettings: ObservableObject {
@@ -179,7 +180,7 @@ final class ReviewRun: ObservableObject {
                 try check()
                 if let query = try ReviewSearch.query(result) {
                     guard !final, provider != .apple, mode != .off, preview.hasPrefix(ReviewSearch.offer),
-                          !material.documents.isEmpty else { throw ModelReview.Failure.invalid }
+                          !material.documents.isEmpty else { throw ModelReview.Failure.searchUnavailable }
                     let matches = try await ReviewSearch.find(query,in:material.documents)
                     try check()
                     for line in matches.split(separator:"\n") {
@@ -204,25 +205,21 @@ final class ReviewRun: ObservableObject {
                     requests.append(follow)
                     result = try await perform(provider,model,key,follow)
                     try check()
-                    guard try ReviewSearch.query(result) == nil else { throw ModelReview.Failure.invalid }
+                    guard try ReviewSearch.query(result) == nil else { throw ModelReview.Failure.repeatedSearch }
                 }
                 if automatic {
-                    let lines = result.split(separator:"\n")
-                    let labels = result.matches(of:#/\[[^\]\n]+\]/#).map { String($0.0) }
-                    let refs = sources.indices.map { "[R\($0 + 1)]" }
-                    guard labels.allSatisfy({ refs.contains($0) || citations.contains($0) }),
-                          sources.isEmpty || labels.contains(where:refs.contains),
-                          !settings.containsKey(in:result), ModelReview.shareable(result),
-                          result.count <= 900, !lines.isEmpty, lines.count <= 2,
-                          !lines.dropLast().contains(where:{ $0.contains("?") }),
-                          !result.contains("?") || (lines.count == 2 && OnDevice.clean(String(lines[1])) != nil && Coach.natural(String(lines[1])))
-                    else { throw ModelReview.Failure.invalid }
+                    guard !settings.containsKey(in:result) else { throw ModelReview.Failure.sensitive }
+                    let work = Set(sources.indices.map { "[R\($0 + 1)]" })
+                    result = try ModelReview.assessment(result,citations:citations,work:work)
                 }
                 answer = result
             } catch is CancellationError {
                 if !Task.isCancelled { cancel() }
             } catch {
                 guard !Task.isCancelled else { return }
+                let reason = (error as? ModelReview.Failure)?.rawValue ?? (error as? CodexReview.Failure)?.rawValue ?? "interrupted"
+                Logger(subsystem:"local.counterexample.meetings",category:"review")
+                    .warning("review failed reason=\(reason,privacy:.public) requests=\(self.requests.count) git=\(self.sources.count)")
                 self.error = (error as? LocalizedError)?.errorDescription ?? "Review interrupted. No model answer was returned."
             }
         }
@@ -237,7 +234,7 @@ struct AdvisorSettings: View {
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
-                Text("AI settings").font(.title2.weight(.semibold))
+                Text("AI settings").font(.readingTitle)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -301,7 +298,20 @@ struct AdvisorSettings: View {
                     if desk.idle { Text("Start a meeting to enable Live advice.").font(.callout) }
                 }
             }
-        }.fixedSize(horizontal:false,vertical:true).padding(20).frame(width:448)
+        }.fixedSize(horizontal:false,vertical:true).padding(24).frame(width:508)
+    }
+}
+
+struct AssessmentText: View {
+    @ObservedObject var run: ReviewRun
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            if let question = run.question {
+                Text(verbatim:question).font(.questionTitle).lineSpacing(2)
+            }
+            Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(3)
+        }.fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
     }
 }
 
@@ -313,11 +323,13 @@ struct AdvisorStatus: View {
 
     var body: some View {
         if run.busy || !run.error.isEmpty || !run.answer.isEmpty {
-            VStack(alignment:.leading,spacing:6) {
-                HStack {
+            VStack(alignment:.leading,spacing:9) {
+                HStack(spacing:12) {
                     if run.busy { ProgressView().controlSize(.small) }
                     Text(run.lookingUpWork ? "Checking repository history…" :
-                         settings.provider.rawValue + (run.busy ? " is reviewing…" : " · " + settings.modelLabel)).lineLimit(1)
+                         settings.provider.rawValue + (run.busy ? " is reviewing…" : " · " + settings.modelLabel))
+                        .lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary)
+                        .help(settings.provider.rawValue + " · " + settings.modelLabel)
                     Spacer()
                     if !run.sources.isEmpty {
                         Button("\(run.sources.count) sources") { showingSources = true }.popover(isPresented:$showingSources) {
@@ -338,7 +350,7 @@ struct AdvisorStatus: View {
                         }
                     }
                     if run.busy { Button("Cancel") { run.cancel() } }
-                }.buttonStyle(.borderless)
+                }.buttonStyle(.borderless).controlSize(.small)
                 if run.searchedWork && run.sources.isEmpty {
                     Text("No changes verified. Check the folder, access and project selection.").foregroundStyle(.secondary)
                 }
@@ -389,7 +401,7 @@ private struct ModelReviewView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
-                Text("Review with AI").font(.title2.weight(.semibold))
+                Text("Review with AI").font(.readingTitle)
                 Spacer()
                 if !run.requests.isEmpty {
                     Button(showRequests ? "Back" : "View requests") { showRequests.toggle() }

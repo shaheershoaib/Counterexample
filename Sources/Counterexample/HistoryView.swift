@@ -13,7 +13,7 @@ struct HistoryView: View {
             if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red).padding() }
             HStack(alignment:.top,spacing:0) {
                 VStack(alignment:.leading,spacing:14) {
-                    Text("Meetings").font(.title2.weight(.semibold))
+                    Text("Meetings").font(.readingTitle)
                     TextField("Search all meetings",text:$query)
                         .textFieldStyle(.roundedBorder).accessibilityLabel("Search meetings, speakers, evidence and questions")
                     ScrollView {
@@ -22,19 +22,19 @@ struct HistoryView: View {
                                 Button { desk.memoryID = record.id } label: {
                                     VStack(alignment:.leading,spacing:5) {
                                         Text(record.started.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
-                                        Text(record.displayName).font(.body.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                                        Text(record.displayName).font(.readingBody.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
                                         if let label = record.projectLabel {
                                             Label(label,systemImage:"folder").font(.caption).lineLimit(1)
                                         }
                                     }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
-                                    .background(selected?.id == record.id ? Color.accentColor.opacity(0.15) : Color.clear,in:RoundedRectangle(cornerRadius:8))
+                                    .background(selected?.id == record.id ? Color.primary.opacity(0.08) : Color.clear,in:RoundedRectangle(cornerRadius:8))
                                     .contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                             }
                         }
                     }
                     Label("Encrypted on this Mac",systemImage:"lock").font(.caption).foregroundStyle(.secondary)
-                }.padding(16).frame(width:238)
+                }.padding(20).frame(width:252)
                 Divider()
                 Group {
                     if let record = selected {
@@ -46,7 +46,7 @@ struct HistoryView: View {
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.textBackgroundColor))
             }
-        }.frame(height:500)
+        }.frame(height:548)
         .alert("Delete this meeting?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { record in
             Button("Cancel",role:.cancel) {}
             Button("Delete",role:.destructive) { desk.deleteMeeting(record.id) }
@@ -77,7 +77,7 @@ private struct ReviewDetail: View {
                 }.buttonStyle(.borderless).popover(isPresented:$linking) { projectPicker }
                 Button("Delete…",role:.destructive,action:delete).controlSize(.small)
             }
-            Text(review.title).font(.system(size:21,weight:.medium,design:.serif)).lineLimit(2)
+            Text(review.title).font(.readingTitle).lineLimit(2)
             Picker("View",selection:$transcript) {
                 Text("Review").tag(false)
                 Text("Transcript (\(record.turns.count))").tag(true)
@@ -108,7 +108,7 @@ private struct ReviewDetail: View {
                     else { focus = nil }
                 }
             }
-        }.padding(20)
+        }.padding(24)
     }
 
     private var projectPicker: some View {
@@ -139,7 +139,7 @@ private struct ReviewDetail: View {
         } label: {
             VStack(alignment:.leading,spacing:3) {
                 Label(turn.label(record.names),systemImage:"text.quote").font(.caption.weight(.semibold)).foregroundStyle(.tint)
-                Text(turn.text).multilineTextAlignment(.leading).lineLimit(4)
+                Text(turn.text).font(.readingBody).lineSpacing(3).multilineTextAlignment(.leading).lineLimit(4)
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).help("Show this line in the transcript")
     }
@@ -167,7 +167,7 @@ private struct ReviewDetail: View {
                         Text(event.assumption)
                         Label(record.saved.contains(event.question) ? "Bookmarked suggestion" : "Suggested question",systemImage:record.saved.contains(event.question) ? "bookmark.fill" : "bubble.left")
                             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Text(event.question).font(.system(size:17,weight:.medium,design:.serif)).textSelection(.enabled)
+                        Text(event.question).font(.system(size:20,weight:.medium,design:.serif)).lineSpacing(2).textSelection(.enabled)
                         let hits = event.citations.compactMap { $0.resolve(in:desk.records,scope:record.project) }
                         ForEach(hits) { hit in EvidenceLine(hit:hit) }
                         if !event.citations.isEmpty && hits.isEmpty {
@@ -201,7 +201,7 @@ struct EvidenceLine: View {
         VStack(alignment:.leading,spacing:4) {
             Label("\(hit.source) · Line \(hit.line)",systemImage:"doc.text.magnifyingglass")
                 .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-            Text(hit.text).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            Text(hit.text).font(.readingBody).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
         }.padding(.vertical,4)
     }
 }
@@ -253,7 +253,7 @@ struct TranscriptLine: View {
             } else {
                 Text(turn.label(record.names)).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
             }
-            Text(turn.text).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            Text(turn.text).font(.readingBody).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
         }
     }
 }

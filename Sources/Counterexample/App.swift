@@ -36,7 +36,7 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.sendAction(on:[.leftMouseUp,.rightMouseUp])
             button.setAccessibilityLabel("Counterexample")
         }
-        panel = CompanionPanel(contentRect:NSRect(x:0,y:0,width:464,height:320),
+        panel = CompanionPanel(contentRect:NSRect(x:0,y:0,width:Workspace.panelWidth,height:320),
                                styleMask:[.titled,.closable,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.title = "Counterexample"
         panel.hidesOnDeactivate = false
