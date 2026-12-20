@@ -38,7 +38,8 @@ public struct Meeting {
         public var explanation = ""
         public var resolved = false
         public var context: [String] {
-            previous + (question.isEmpty ? [] : ["Question: " + question]) + (reply.map { ["Reply: " + $0] } ?? [])
+            let label = question.hasSuffix("?") ? "Question: " : "Statement: "
+            return previous + (question.isEmpty ? [] : [label + question]) + (reply.map { ["Reply: " + $0] } ?? [])
         }
     }
     public private(set) var exchange: Exchange?
@@ -80,8 +81,12 @@ public struct Meeting {
         }
         guard waiting || response || aboutEstimate else { return false }
         guard let claim = exchange?.claim ?? cue?.trigger else { return false }
-        let question = advising ? (waiting ? exchange?.question : wording) ?? "" : cue?.question ?? exchange?.question ?? ""
-        let prior = exchange.map { $0.reply == nil ? $0.previous : $0.context } ?? context
+        let question = advising ? (waiting ? exchange?.question ?? "" : "") : cue?.question ?? exchange?.question ?? ""
+        var prior = exchange.map { $0.reply == nil ? $0.previous : $0.context } ?? context
+        // Keep the first clarification and latest exchange within the five entries shared with Live.
+        if advising, prior.count > 3, let first = prior.dropLast(3).first(where:{ $0.hasPrefix("Reply: ") }) {
+            prior = [first] + prior.suffix(2)
+        }
         let next = Exchange(claim:claim,kind:topic,question:question,previous:Array(prior.suffix(5)),reply:text)
         exchange = next
         exchangeTurn = sourceTurn

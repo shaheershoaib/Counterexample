@@ -84,9 +84,10 @@ public enum OnDevice {
 
     public static var ready: Bool { SystemLanguageModel.default.isAvailable }
 
-    public static func clean(_ text: String) -> String? {
+    public static func clean(_ text: String, statement: Bool = false) -> String? {
         let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
-        guard (12...235).contains(phrase.count), phrase.last == "?", phrase.filter({ $0 == "?" }).count == 1,
+        guard (12...235).contains(phrase.count),
+              statement ? !phrase.contains("?") : (phrase.last == "?" && phrase.filter({ $0 == "?" }).count == 1),
               phrase.range(of: #"(?i)(https?:|www[.]|@|[0-9]{7,}|password|secret|token|api key|[\n\r<>])"#, options: .regularExpression) == nil
         else { return nil }
         return phrase

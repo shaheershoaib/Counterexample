@@ -65,9 +65,10 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.mainMenu = menu
         desk.objectWillChange.merge(with:desk.audio.objectWillChange)
             .receive(on:RunLoop.main).sink { [weak self] in self?.update() }.store(in:&subscriptions)
-        desk.$meeting.map { $0.cue?.trigger }.removeDuplicates()
-            .receive(on:RunLoop.main).sink { [weak self] question in
-                guard let self, question != nil, self.desk.audio.status != nil, self.desk.pinned,
+        desk.$meeting.map { $0.cue?.trigger }.removeDuplicates().map { _ in () }
+            .merge(with:desk.models.live.$answer.filter { !$0.isEmpty }.map { _ in () })
+            .receive(on:RunLoop.main).sink { [weak self] in
+                guard let self, self.desk.hasLiveSuggestion, self.desk.audio.status != nil, self.desk.pinned,
                       !self.panel.isVisible else { return }
                 self.desk.surface = .live
                 self.present(focus:false)

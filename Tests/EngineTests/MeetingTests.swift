@@ -15,6 +15,23 @@ final class MeetingTests: XCTestCase {
         XCTAssertNil(m.cue)
         XCTAssertEqual(m.history.count, 2)
     }
+    func testLiveKeepsFirstQualificationAcrossSeveralFollowUps() throws {
+        var m = Meeting()
+        m.hear("The new booking screen is ready for every branch.",speaker:.typed,advising:true)
+        for i in 1...5 {
+            m.asked("Which branch did you verify in round \(i)?")
+            m.hear("We tested branch \(i) on the demo.",speaker:.typed,advising:true)
+        }
+        let context = try XCTUnwrap(m.exchange).context.suffix(5).joined(separator:" ")
+        XCTAssertTrue(context.contains("branch 1 on the demo"))
+        XCTAssertTrue(context.contains("round 5"))
+        XCTAssertTrue(context.contains("branch 5 on the demo"))
+        m.dismiss()
+        m.hear("Our supplier will deliver everything on time.",speaker:.typed,advising:true)
+        XCTAssertNil(m.exchange)
+        XCTAssertTrue(m.context.isEmpty)
+    }
+
     func testDismissAndReset() throws {
         var m = Meeting()
         m.coach.add("Commissions include approved sales.", source: "Commission")

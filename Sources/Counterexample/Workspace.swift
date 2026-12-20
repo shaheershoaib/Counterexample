@@ -352,7 +352,6 @@ private struct Focus: View {
                     Text("Turning this on shares new claims, replies, recent context and matching evidence.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            AdvisorStatus(run:run,settings:settings)
             if desk.ended {
                 Text("Meeting ended").font(.readingTitle)
                 if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
@@ -361,14 +360,32 @@ private struct Focus: View {
                          ? "Saved in Memory on this Mac." : "This conversation will clear when you choose Done.")
                         .foregroundStyle(.secondary)
                 }
-            } else if !run.answer.isEmpty {
-                AssessmentText(run:run)
+            } else if run.quiet {
                 HStack {
-                    if let question = run.question {
-                        Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
-                        if desk.meeting.cue != nil { Button("Asked") { desk.asked() } }
-                    }
+                    Text(desk.manual ? "Ready for the next turn" : "Listening").foregroundStyle(.secondary)
                     Spacer()
+                    Button("New topic") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
+                }
+            } else if !run.answer.isEmpty {
+                if let line = run.spokenLine {
+                    let ask = run.question != nil
+                    VStack(alignment:.leading,spacing:6) {
+                        Label(ask ? "Ask this" : "Say this",systemImage:"bubble.left")
+                            .font(.callout.weight(.semibold)).foregroundStyle(ink)
+                        Text(verbatim:line).font(.questionTitle).lineSpacing(2)
+                            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    }
+                    HStack {
+                        Button(ask ? "Asked" : "Said") { desk.asked() }
+                            .help("Keep this point open for the reply")
+                        Button("Copy") { desk.copy(line) }.buttonStyle(.borderless)
+                        Spacer()
+                        Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
+                    }
+                }
+                Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
+                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                if run.spokenLine == nil {
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
                 }
             } else if settings.liveEnabled && (desk.meeting.cue != nil || desk.meeting.exchange?.reply != nil) {
@@ -443,7 +460,7 @@ private struct Focus: View {
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
                 }
             } else if let exchange = desk.meeting.exchange {
-                Text(exchange.reply == nil ? "Waiting for the answer" : exchange.resolved ? "Concern addressed" : "Reply considered")
+                Text(exchange.reply == nil ? "Waiting for a reply" : exchange.resolved ? "Concern addressed" : "Reply considered")
                     .font(.headline).foregroundStyle(ink)
                 Text(exchange.question).font(.callout).foregroundStyle(.secondary).lineLimit(3)
                 if let reply = exchange.reply {
@@ -475,6 +492,7 @@ private struct Focus: View {
                     }
                 }
             }
+            AdvisorStatus(run:run,settings:settings)
             if !audio.partial.isEmpty {
                 Text(audio.partial).lineLimit(2).foregroundStyle(.secondary).font(.caption)
             }
@@ -544,7 +562,7 @@ private struct Controls: View {
                 }
                 if desk.manual {
                     HStack(spacing:10) {
-                        TextField(desk.meeting.exchange.map { $0.reply == nil ? "What was their answer?" : "Add another detail or a new topic" } ?? "What did someone say?",text:$desk.draft)
+                        TextField(desk.meeting.exchange.map { $0.reply == nil ? "What did they say back?" : "Add another detail or a new topic" } ?? "What did someone say?",text:$desk.draft)
                             .font(.readingBody).textFieldStyle(.plain).onSubmit { desk.submit() }
                         Button("Add") { desk.submit() }.buttonStyle(.borderedProminent)
                             .disabled(desk.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)

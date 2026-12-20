@@ -432,6 +432,125 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testLiveSpeakingLineAndReplyThroughResolution() async throws {
+        let statement = "The prototype used sample data. I wouldn't use that estimate for a real booking."
+        let question = "Can customers already change a booking with their own account?"
+        for speaker in [Speaker.typed, .others] {
+            let desk = desk(), run = desk.models.live
+            desk.manual = speaker == .typed
+            desk.models.liveEnabled = true
+            var prompts: [String] = []
+            run.perform = { _,_,_,prompt in
+                prompts.append(prompt)
+                switch prompts.count {
+                case 1:
+                    XCTAssertTrue(prompt.contains("square brackets"))
+                    XCTAssertTrue(prompt.contains("revision IDs"))
+                    return "SAY: \(statement)\nThe prototype used a fake route [R2]."
+                case 2: return "ASK: \(question)\nThe mock route [R2] cannot establish customer access."
+                default: return "PASS"
+                }
+            }
+            desk.hear(claim,speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(desk.wording,statement)
+            XCTAssertEqual(run.recommendation,"The prototype used a fake route [R2].")
+            XCTAssertNil(run.question)
+            if speaker == .typed { desk.asked() }
+            else { desk.hear(statement,speaker:.you) }
+            XCTAssertEqual(desk.meeting.exchange?.question,statement)
+            XCTAssertTrue(desk.wording.isEmpty)
+            desk.hear("We already have a service to save edits.",speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(run.question,question)
+            XCTAssertEqual(desk.wording,question)
+            XCTAssertTrue(prompts.last?.contains("Statement: " + statement) == true)
+            desk.asked()
+            desk.hear("Yes, customers can edit their own bookings. Only layout is in scope.",speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(prompts.count,3)
+            for text in [claim,statement,"service to save edits",question,"Only layout"] {
+                XCTAssertTrue(prompts.last?.contains(text) == true)
+            }
+            XCTAssertTrue(desk.wording.isEmpty)
+            XCTAssertTrue(run.quiet)
+            XCTAssertFalse(desk.hasLiveSuggestion)
+            XCTAssertTrue(run.answer.isEmpty)
+            XCTAssertTrue(run.error.isEmpty)
+            XCTAssertTrue(desk.records.isEmpty)
+        }
+    }
+
+    func testLiveCancelsPendingSpeechAndKeepsUnspokenAdviceOutOfReplies() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.models.liveEnabled = true
+        var prompts = [String]()
+        let line = "The schedule currently reads sample bookings."
+        run.perform = { _,_,_,prompt in
+            prompts.append(prompt)
+            return "SAY: " + line + "\nThe prototype uses sample data [R2]."
+        }
+        desk.hear(claim)
+        try await settle(run)
+        XCTAssertTrue(desk.hasLiveSuggestion)
+        desk.hear("I did this on the prototype.")
+        XCTAssertFalse(desk.hasLiveSuggestion)
+        try await settle(run)
+        XCTAssertFalse(try XCTUnwrap(prompts.last).contains(line))
+        desk.models.liveEnabled = false
+        XCTAssertTrue(run.answer.isEmpty)
+        XCTAssertNil(run.spokenLine)
+        XCTAssertFalse(desk.hasLiveSuggestion)
+    }
+
+    func testLiveDoesNotWaitForStalledGitOrPublishLateSources() async throws {
+        let desk = desk(), run = desk.models.live
+        var release: CheckedContinuation<Void,Never>?
+        desk.inspectWork = { [facts] _,_,_,_ in
+            await withCheckedContinuation { release = $0 }
+            return facts
+        }
+        desk.manual = true
+        desk.models.liveEnabled = true
+        desk.manualSources = [("Guide","Edits in the demo only update sample bookings.")]
+        let question = "Does the live app save booking changes?"
+        run.perform = { _,_,_,prompt in
+            XCTAssertTrue(prompt.contains("SAY:"))
+            XCTAssertFalse(prompt.hasPrefix(ReviewSearch.offer))
+            return "ASK: \(question)\nA prototype alone cannot establish that."
+        }
+        let start = ContinuousClock.now
+        desk.hear(claim)
+        try await settle(run)
+        XCTAssertNotNil(release)
+        XCTAssertEqual(desk.wording,question)
+        XCTAssertLessThan(start.duration(to:.now),.milliseconds(1900))
+        release?.resume()
+        try await Task.sleep(for:.milliseconds(60))
+        XCTAssertTrue(run.sources.isEmpty)
+        XCTAssertEqual(run.requests.count,1)
+        XCTAssertEqual(desk.wording,question)
+        desk.reset()
+        XCTAssertTrue(run.answer.isEmpty)
+    }
+
+    func testSignedInSyntheticCueWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_SYNTHETIC_CUE"] == "1", env["CI"] == nil else { return }
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.manualSources = [("Guide","The schedule in the prototype uses sample bookings.")]
+        desk.models.liveEnabled = true
+        let start = ContinuousClock.now
+        desk.hear("Morgan took four hours to change the prototype calendar, so delivering the same booking changes in production should only take four hours.")
+        for _ in 0..<600 where run.busy { try await Task.sleep(for:.milliseconds(100)) }
+        print("Synthetic live",start.duration(to:.now),run.requests.count,run.sources.count,run.error,desk.wording,run.recommendation)
+        XCTAssertFalse(desk.wording.isEmpty)
+        XCTAssertEqual(run.requests.count,1)
+        XCTAssertTrue(desk.records.isEmpty)
+    }
+
     func testSignedInReviewWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_SIGNED_IN_REVIEW"] == "1", env["CI"] == nil,

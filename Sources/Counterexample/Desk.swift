@@ -59,15 +59,17 @@ final class Desk: ObservableObject {
         }
     }
 
-    var livePreview: String {
+    var livePreview: String { meetingPreview(automatic:false) }
+
+    private func meetingPreview(automatic: Bool) -> String {
         if let exchange = meeting.exchange {
             let hits = meeting.cue?.hits.map { $0.source + " · " + $0.text } ?? []
-            return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context)
+            return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context,live:automatic)
         }
         guard let cue = meeting.cue else { return "" }
         let context = meeting.context.map { "Earlier in this meeting: " + $0 }
         let sources = cue.hits.map { $0.source + " · " + $0.text }
-        return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context)
+        return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context,live:automatic)
     }
     private var advising: Bool {
         models.liveEnabled && models.canAdvise && !example && !replaying && !ended
@@ -200,8 +202,10 @@ final class Desk: ObservableObject {
     enum Pane: String, CaseIterable {
         case evidence = "Evidence", transcript = "Transcript", saved = "Saved"
     }
+    var hasLiveSuggestion: Bool { meeting.cue != nil && !wording.isEmpty }
+
     var wording: String {
-        if advising { return models.live.question ?? "" }
+        if advising { return models.live.spokenLine ?? "" }
         if showAlternative, let alternative { return alternative }
         return meeting.cue?.question ?? ""
     }
@@ -326,7 +330,7 @@ final class Desk: ObservableObject {
         let advisor = models.live
         if newTurn || (meeting.cue == nil && meeting.exchange?.reply == nil) { advisor.cancel() }
         if advising && newTurn && (meeting.cue != nil || meeting.exchange?.reply != nil) {
-            advisor.advise(models,preview:livePreview,material:currentAdvice)
+            advisor.advise(models,preview:meetingPreview(automatic:true),material:currentAdvice)
         }
         showAlternative = false
         alternative = nil

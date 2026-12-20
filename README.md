@@ -1,6 +1,6 @@
 # Counterexample
 
-A menu bar companion for macOS 26 by **Shaheer Shoaib**. One question stays in view while you talk. Expand **Evidence** to check what led to it.
+A menu bar companion for macOS 26 by **Shaheer Shoaib**. One question or talking point stays in view while you talk. Expand **Evidence** to check what led to it.
 
 ## Live, Check and Memory
 
@@ -20,7 +20,7 @@ Under **AI settings**, connect a trusted parent folder using **Repository eviden
 
 Open **AI settings** with the gear in the header, Command-comma or the right-click menu. To use a cloud model, select **OpenAI** or **Claude**. Enter a provider API key in the secure field, and keep or edit the model ID. These are direct [OpenAI Responses](https://developers.openai.com/api/docs/quickstart) and [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) requests. The model must support that provider's text API. Billing and access depend on your API account. The app keeps each key in memory for this run. Use **Forget key** or quit to clear it. It never reads a key from another app.
 
-Live sharing starts off. Enable **Use Codex for this meeting** for new claims and replies. It resets at the end of the meeting or when switching projects. Selecting text alone never starts a cloud review. Check sends on explicit investigation. Changing the provider, credentials, model or search mode cancels pending requests and turns off Live sharing. The next explicit Check uses the new selection. A review can send the claim, recent context, matched excerpts and deployment or repository facts. A reply includes the original claim and up to five recent entries including the question and reply. Only share material you have permission to send. The Mac remembers the search mode.
+Live sharing starts off. Enable **Use Codex for this meeting** for new claims and replies. It resets at the end of the meeting or when switching projects. Selecting text alone never starts a cloud review. Check sends on explicit investigation. Changing the provider, credentials, model or search mode cancels pending requests and turns off Live sharing. The next explicit Check uses the new selection. A review can send the claim, recent context, matched excerpts and deployment or repository facts. A reply includes the original claim and up to five entries including the first clarification, the point you raised and the latest reply. Only share material you have permission to send. The Mac remembers the search mode.
 
 - **Automatic** is the default. If the model asks for a fact, Counterexample searches loaded material on this Mac. It may send one follow-up to the same model with the original request and up to three matching lines, including labels and line numbers. A cloud review can use two billable requests. Editing the first request switches this review to preview first.
 - **Preview first** opens an editable request in Check. You decide when to send the initial request and any follow-up. Automatic Live advice is off in this mode.
@@ -48,7 +48,9 @@ Each run reads at most 100 Railway projects and six environments, plus three Ver
 4. Check the suggested question and its evidence before using it. Pin the panel to bring it forward for new voice questions. **AI wording** offers an alternative when Apple Intelligence is available. Save or dismiss questions as you go.
 5. Click **Stop** to stop listening. Right-click the speech bubble for quick controls, including stop, pause detection and quit. Hiding the panel leaves the session running. Choose **End meeting** between clients. Open **Memory** to search or delete saved meetings.
 
-When you ask a suggested question, say or type it, or click **Asked** if you paraphrased it. Add the reply as another turn. Live keeps one question open and considers the original claim, the question and the reply together. Apple Intelligence can refine the quick response on this Mac using matched excerpts. Cloud review requires an explicit opt-in. If the answer settles the concern, Live can stand down. Use **Dismiss** or **New topic** to clear the thread. A topic change or a long delay can end it too.
+For live AI coaching, turn on **Use [provider] for this meeting**. **Say this** or **Ask this** gives you a line to use directly, with the reason underneath. Say or type the line, or click **Said** or **Asked** if you paraphrased it. Add the reply as another turn. Live checks it against the original claim and can stay quiet when the concern is settled. **Dismiss** and **New topic** clear the thread. A topic change or a long delay can end it too.
+
+Live gives local Git evidence up to 1.4 seconds and favors answering from the context already available. If the lookup times out, Live labels the missing evidence. Use **Check** to investigate further. Automatic mode still allows one search when the model needs a missing fact.
 
 **No audio needed.** Select **Start a typed meeting** in Live or **Type** during a call, enter what someone said and press Return. Try "We always approve refunds automatically" in Discovery. Demo focuses on disputed details. Discovery explores exceptions. The practice call in the three-dot menu uses fictional camping reservations. **Replay transcript** steps through a pasted transcript one turn at a time. Replays keep manual references but exclude meeting history and connected evidence.
 

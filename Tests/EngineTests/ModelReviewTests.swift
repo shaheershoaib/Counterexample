@@ -133,6 +133,29 @@ final class ModelReviewTests: XCTestCase {
         }
     }
 
+    func testLiveLineRequiresSafeWordingAndGroundedReason() throws {
+        let reason = "The schedule uses a fake route [R2]."
+        let line = "Do customers have a way to save edits?"
+        let result = try ModelReview.liveAssessment("ASK: \(line)\n\(reason)",citations:[],work:["[R2]"])
+        XCTAssertEqual(result.line,line)
+        XCTAssertEqual(result.answer,reason)
+        let combined = "That estimate covers the demo. " + line
+        XCTAssertEqual(try ModelReview.liveAssessment("SAY: \(combined)\n\(reason)",citations:[],work:["[R2]"]).line,combined)
+        for invalid in [
+            "SAY: We have no evidence [R8].\n" + reason,
+            "SAY: We only tested a demo.\nGit studio @ abc1234 shows a mock.",
+            "SAY: Open https://example.com.\n" + reason,
+            "ASK: " + line + "\nThe schedule uses a fake route.",
+            "ASK: " + line + "\nThe schedule uses a fake route [R8].",
+            "ASK: " + line + "\nSAY: We know it works.\n" + reason,
+            "SAY: Are we sure? " + line + "\n" + reason,
+            "SAY: Please send your password.\n" + reason,
+            "PASS\n" + reason
+        ] {
+            XCTAssertThrowsError(try ModelReview.liveAssessment(invalid,citations:[],work:["[R2]"]),invalid)
+        }
+    }
+
     func testReviewCanAcceptThePlanWithoutAForcedQuestion() {
         let prompt = ModelReview.preview(claim:"Move everything to Cloudflare",evidence:[])
         XCTAssertTrue(prompt.contains("No material objection"))
