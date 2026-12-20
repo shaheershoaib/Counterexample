@@ -133,6 +133,15 @@ final class ModelReviewTests: XCTestCase {
         }
     }
 
+    func testLiveExamplesBelongInTheSpokenLineOnlyWhenRelevant() {
+        let claim = "The scheduling change was quick so all updates will be quick."
+        let live = ModelReview.preview(claim:claim,evidence:["Demo runs on sample bookings"],live:true)
+        XCTAssertTrue(live.contains("specific example"))
+        XCTAssertTrue(live.contains("conditional"))
+        XCTAssertTrue(live.contains("PASS"))
+        XCTAssertFalse(ModelReview.preview(claim:claim,evidence:[]).contains("SAY:"))
+    }
+
     func testLiveLineRequiresSafeWordingAndGroundedReason() throws {
         let reason = "The schedule uses a fake route [R2]."
         let line = "Do customers have a way to save edits?"

@@ -39,6 +39,15 @@ final class WorkEvidenceTests: XCTestCase {
         return url
     }
 
+    func testFolderProbeRejectsMissingAndLinkedDirectories() async throws {
+        XCTAssertFalse(WorkEvidence.canList(root))
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
+        XCTAssertTrue(WorkEvidence.canList(root))
+        let link = root.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at:link,withDestinationURL:root)
+        XCTAssertFalse(WorkEvidence.canList(link))
+    }
+
     func testScopedChangesAgainstArchitecture() async throws {
         let target = "demo/prototype/features/bookings/components/grid.tsx"
         try fixture(repos[0],files:[

@@ -41,9 +41,10 @@ final class ReviewSettings: ObservableObject {
     let live = ReviewRun(coaching:true)
     let checkRun = ReviewRun()
     private var startedMeeting = false
+    var onEnable: (() -> Void)?
     @Published var liveEnabled = false {
         didSet {
-            if liveEnabled { startedMeeting = true }
+            if liveEnabled { startedMeeting = true; onEnable?() }
             else { live.withdraw() }
         }
     }
@@ -147,6 +148,18 @@ final class ReviewRun: ObservableObject {
     @Published private(set) var limitation: String?
     @Published private(set) var passages: [String] = []
     var evidence: [String] { passages + sources }
+
+    // Only show a source already admitted to this turn, never a provisional AI answer.
+    var earlyEvidence: String? {
+        guard busy, !lookingUpWork else { return nil }
+        if let api = sources.first(where:{ $0.contains(#/^\[R\d+\] API /#) }) {
+            if let header = api.range(of:". Header mentions "), let title = api.range(of:" · ") {
+                return String(api[..<title.upperBound]) + api[header.lowerBound...].dropFirst(2)
+            }
+            return api
+        }
+        return passages.first ?? sources.first
+    }
     var perform: (ModelReview.Provider,String,String,String) async throws -> String
 
     init(coaching: Bool = false) {
@@ -252,7 +265,7 @@ final class ReviewRun: ObservableObject {
             output.finish()
         }
         defer { lookup.cancel(); timeout.cancel() }
-        try? await Task.sleep(for:.milliseconds(200))
+        try? await Task.sleep(for:.milliseconds(50))
         var iterator = stream.makeAsyncIterator()
         return await iterator.next()
     }
@@ -286,7 +299,7 @@ final class ReviewRun: ObservableObject {
                       settings.key == key, settings.search == mode else { throw CancellationError() }
             }
             do {
-                if automatic && !(live && material.work != nil) { try await Task.sleep(for:.milliseconds(200)) }
+                if automatic && (!live || material.work == nil) { try await Task.sleep(for:.milliseconds(live ? 50 : 200)) }
                 try check()
                 var preview = preview
                 if let work = material.work, automatic || provider == .apple {
@@ -308,8 +321,12 @@ final class ReviewRun: ObservableObject {
                     }
                     if sources.isEmpty {
                         limitation = limitation ?? "No matching repository evidence was available."
-                        preview += "\nNo attributable repository evidence. Reason from the claim without guessing what was built."
+                        preview += "\nNo attributable repository evidence. Reason from the claim without guessing what was built.\(live ? " Do not cite Git." : "")"
                     }
+                }
+                if live {
+                    Logger(subsystem:"local.counterexample.meetings",category:"review")
+                        .info("live context ms=\(Int(-started.timeIntervalSinceNow * 1000)) records=\(self.evidence.count)")
                 }
                 if provider != .apple { requests.append(preview) }
                 draft = nil
@@ -507,6 +524,11 @@ struct AdvisorStatus: View {
                     }
                     if run.busy { Button("Cancel") { run.cancel() } }
                 }.buttonStyle(.borderless).controlSize(.small)
+                if run === settings.live, let detail = run.earlyEvidence {
+                    Label("Matching source",systemImage:"doc.text.magnifyingglass")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(verbatim:detail).font(.readingBody).lineLimit(5).textSelection(.enabled)
+                }
                 if let limitation = run.limitation {
                     Text(limitation).font(.callout).foregroundStyle(.secondary)
                 }

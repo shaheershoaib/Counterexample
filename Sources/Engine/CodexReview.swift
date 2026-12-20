@@ -74,7 +74,8 @@ public enum CodexReview {
         task.standardError = FileHandle.nullDevice
         let writer = input.fileHandleForWriting, reader = output.fileHandleForReading
         guard fcntl(writer.fileDescriptor,F_SETNOSIGPIPE,1) == 0 else { throw Failure.unavailable }
-        let deadline = ContinuousClock.now + .seconds(timeout)
+        let started = ContinuousClock.now, deadline = started + .seconds(timeout)
+        var firstByte: ContinuousClock.Instant?, lastByte = started
         do { try task.run() } catch { throw Failure.unavailable }
         defer {
             if task.isRunning { task.terminate() }
@@ -98,9 +99,18 @@ public enum CodexReview {
                 guard task.terminationStatus == 0 else { throw Failure.unavailable }
                 try await sent.value
                 try Task.checkCancellation()
-                return try answer(data)
+                let reply = try answer(data)
+                func ms(_ from: ContinuousClock.Instant, _ to: ContinuousClock.Instant) -> Int {
+                    Int(from.duration(to:to) / .milliseconds(1))
+                }
+                let first = firstByte ?? started
+                Logger(subsystem:"local.counterexample.meetings",category:"review")
+                    .info("codex first_ms=\(ms(started,first)) output_ms=\(ms(first,lastByte)) exit_ms=\(ms(lastByte,.now))")
+                return reply
             }
             guard data.count + chunk.count <= 128_000 else { throw Failure.invalid }
+            lastByte = .now
+            if firstByte == nil { firstByte = lastByte }
             data.append(chunk)
         }
         throw Failure.timeout

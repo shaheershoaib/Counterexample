@@ -29,14 +29,23 @@ public enum WorkEvidence {
         }
     }
 
+    // Trigger the OS permission decision without opening a repository or saving a listing.
+    public static func canList(_ root: URL) -> Bool {
+        guard root.isFileURL else { return false }
+        let fd = open(root.path,O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        guard let directory = fdopendir(fd) else { close(fd); return false }
+        defer { closedir(directory) }
+        errno = 0
+        return readdir(directory) != nil || errno == 0
+    }
+
     public static func snapshot(root: URL, claim: String, project: String?, repositories: [String], live: Bool) async -> Snapshot {
         guard !external(claim) else { return Snapshot([],limitation:"The work was described as external.") }
         let worker = Task.detached(priority:.userInitiated) {
             let start = DispatchTime.now()
-            // macOS may wait for the user to allow folder access on the first listing.
-            let folders = MeetingContext.projects(root:root)
             var lookup = Lookup(root:root,deadline:live ? start + .milliseconds(1200) : .now() + .seconds(3))
-            let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories,folders:folders)
+            let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
             let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
             if Task.isCancelled { return Snapshot([]) }
@@ -54,13 +63,15 @@ public enum WorkEvidence {
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
 
         var limitation: String?
-        mutating func evidence(_ input: String, project: String?, catalog: [String], folders: [String]) -> [(String,String)] {
+        mutating func evidence(_ input: String, project: String?, catalog: [String]) -> [(String,String)] {
             guard active, root.isFileURL else { return [] }
             let words = Set(input.lowercased().split { !$0.isLetter }.map(String.init))
             let uiWork = !words.isDisjoint(with:["ui","ux","frontend","interface","prototype","mockup","layout","screen","screens","design","css"]) ||
                     input.localizedCaseInsensitiveContains("front end") || input.localizedCaseInsensitiveContains("front-end")
             let features = featureTerms(input)
             guard uiWork || (2...64).contains(features.count) else { return [] }
+            let folders = MeetingContext.projects(root:root)
+            guard active else { return [] }
             // The remote catalog can be missing or partial. A named local family still limits author matches.
             let families = MeetingContext.identifiers(in:input,projects:folders)
             guard project != nil || families.count <= 1 else {

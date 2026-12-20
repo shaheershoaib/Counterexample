@@ -21,8 +21,9 @@ struct MeetingAI: View {
                         Spacer()
                     }
                     if let last = desk.meeting.turns.last, !run.busy,
-                       run.advice(for:last.id) == nil || !run.error.isEmpty {
-                        Button(run.error.isEmpty ? "Review latest" : "Retry") { desk.reviewLastTurn() }
+                       run.advice(for:last.id) == nil || !run.error.isEmpty || (run.turnID == last.id && run.limitation != nil) {
+                        Button(run.error.isEmpty && run.limitation == nil ? "Review latest" : "Retry") { desk.reviewLastTurn() }
+                            .disabled(desk.folderAccess == .checking && run.limitation != nil)
                             .help("Enable AI for this meeting and review the latest statement")
                     }
                 } else if settings.ready {
@@ -38,6 +39,9 @@ struct MeetingAI: View {
                     Button("Set up " + settings.provider.rawValue) { desk.showingSettings = true }
                 }
             }.font(.callout.weight(.medium))
+            if settings.liveEnabled && desk.folderAccess == .checking {
+                Text("Checking Git folder access…").font(.caption).foregroundStyle(.secondary)
+            }
             if settings.canAdvise && !settings.liveEnabled {
                 Text(settings.provider == .apple ? "Review runs on this Mac." :
                      "Enabling AI or reviewing shares this meeting’s recent turns and matching evidence with " + settings.provider.rawValue + ".")

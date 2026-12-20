@@ -560,6 +560,164 @@ final class InvestigationFlowTests: XCTestCase {
 
     private let generalization = "Morgan said that he only spent a few hours making UI updates, hence UI updates for any app should be extremely easy."
 
+    func testLiveTimeToProviderAndGroundedExample() async throws {
+        for speaker in [Speaker.typed,.others] {
+            for provider in [ModelReview.Provider.codex,.openAI,.anthropic,.apple] {
+                let desk = desk(), run = desk.models.live
+                desk.models.provider = provider
+                if provider == .openAI || provider == .anthropic { desk.models.key = "fixture" }
+                desk.models.automaticLive = true
+                if speaker == .typed { desk.manual = true } else { desk.routeAudio(.system) }
+                var calls = 0
+                let line = "The demo can show sample bookings, but saving a real booking may require server changes."
+                let start = ContinuousClock.now
+                run.perform = { selected,_,_,prompt in
+                    calls += 1
+                    XCTAssertLessThan(start.duration(to:.now),.milliseconds(160))
+                    XCTAssertEqual(selected,provider)
+                    XCTAssertTrue(prompt.contains("specific example"))
+                    XCTAssertTrue(prompt.contains("conditional"))
+                    XCTAssertTrue(prompt.contains("[R2]"))
+                    XCTAssertTrue(run.earlyEvidence?.contains("fake route") == true)
+                    return "SAY: " + line + "\nThe schedule uses a fake route [R2]."
+                }
+                desk.hear(generalization,speaker:speaker)
+                try await settle(run)
+                XCTAssertEqual(calls,1)
+                XCTAssertNil(run.earlyEvidence)
+                XCTAssertEqual(desk.wording,line)
+                XCTAssertTrue(run.recommendation.contains("[R2]"))
+            }
+        }
+    }
+
+    func testLiveConditionalExampleWithoutGit() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.holdContext = true
+        desk.models.liveEnabled = true
+        let start = ContinuousClock.now
+        let line = "If the form saves a new address, even a small field may need server changes."
+        run.perform = { _,_,_,prompt in
+            XCTAssertLessThan(start.duration(to:.now),.milliseconds(160))
+            XCTAssertFalse(prompt.contains("[R1]"))
+            XCTAssertTrue(prompt.contains("conditional"))
+            return "SAY: " + line + "\nThe reported time only covers the original edits."
+        }
+        desk.hear(generalization)
+        try await settle(run)
+        XCTAssertEqual(desk.wording,line)
+        XCTAssertEqual(run.requests.count,1)
+    }
+
+    func testEarlyEvidenceIsAFilteredRecordOnlyWhileWaiting() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.inspectWork = { _,_,_,_ in [
+            ("Git birch @ abc1234","Sample UI edit."),
+            ("API birch @ abc1234","UI references api/booking.ts. Header mentions mock API data. Runtime unverified.")
+        ] }
+        desk.manual = true
+        desk.models.liveEnabled = true
+        var release: CheckedContinuation<Void,Never>?
+        run.perform = { _,_,_,_ in
+            await withCheckedContinuation { release = $0 }
+            return "SAY: This must never arrive after pause.\nThe demo uses mock data [R2]."
+        }
+        desk.hear(generalization)
+        for _ in 0..<100 where release == nil { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertNotNil(release)
+        XCTAssertEqual(run.earlyEvidence,"[R2] API birch @ abc1234 · Header mentions mock API data. Runtime unverified.")
+        XCTAssertTrue(desk.wording.isEmpty)
+        desk.models.liveEnabled = false
+        release?.resume()
+        await Task.yield()
+        XCTAssertTrue(desk.wording.isEmpty)
+        XCTAssertNil(run.earlyEvidence)
+        XCTAssertTrue(run.sources.isEmpty)
+    }
+
+    func testOldFolderDecisionCannotCrossIntoAnotherMeeting() async throws {
+        let desk = desk()
+        var release: CheckedContinuation<Bool,Never>?
+        desk.probeFolder = { _ in await withCheckedContinuation { release = $0 } }
+        desk.models.automaticLive = true
+        desk.manual = true
+        for _ in 0..<50 where release == nil { try await Task.sleep(for:.milliseconds(5)) }
+        XCTAssertNotNil(release)
+        desk.reset()
+        desk.probeFolder = { _ in false }
+        desk.manual = true
+        for _ in 0..<50 where desk.folderAccess == .checking { try await Task.sleep(for:.milliseconds(5)) }
+        release?.resume(returning:true)
+        await Task.yield()
+        XCTAssertEqual(desk.folderAccess,.unavailable)
+    }
+
+    func testPendingFolderDoesNotBlockOrAutomaticallyResend() async throws {
+        for typed in [true,false] {
+            let desk = desk(), run = desk.models.live
+            var resume: CheckedContinuation<Bool,Never>?
+            var probes = 0, calls = 0
+            desk.probeFolder = { _ in
+                probes += 1
+                return await withCheckedContinuation { resume = $0 }
+            }
+            desk.models.automaticLive = true
+            if typed { desk.manual = true } else { desk.routeAudio(.system) }
+            for _ in 0..<50 where resume == nil { try await Task.sleep(for:.milliseconds(5)) }
+            XCTAssertEqual(probes,1)
+            run.perform = { _,_,_,prompt in
+                calls += 1
+                XCTAssertEqual(prompt.contains("[R2]"),calls == 2)
+                return "PASS"
+            }
+            let start = ContinuousClock.now
+            desk.hear(generalization,speaker:typed ? .typed : .others)
+            try await settle(run)
+            XCTAssertLessThan(start.duration(to:.now),.milliseconds(300))
+            XCTAssertTrue(run.limitation?.contains("folder access") == true)
+            XCTAssertNil(run.earlyEvidence)
+            resume?.resume(returning:true)
+            try await Task.sleep(for:.milliseconds(30))
+            XCTAssertEqual(calls,1)
+            XCTAssertTrue(run.sources.isEmpty)
+            desk.reviewLastTurn()
+            try await settle(run)
+            XCTAssertEqual(calls,2)
+            XCTAssertEqual(probes,1)
+            XCTAssertEqual(run.sources.count,facts.count)
+        }
+    }
+
+    func testFolderProbeFollowsConsentAndScope() async throws {
+        let desk = desk(), run = desk.models.live
+        var probes = 0
+        desk.probeFolder = { _ in probes += 1; return false }
+        desk.manual = true
+        try await Task.sleep(for:.milliseconds(10))
+        XCTAssertEqual(probes,0)
+        desk.models.liveEnabled = true
+        run.perform = { _,_,_,_ in "PASS" }
+        desk.hear(generalization)
+        try await settle(run)
+        XCTAssertTrue(run.sources.isEmpty)
+        XCTAssertTrue(run.limitation?.contains("unavailable") == true)
+        XCTAssertEqual(probes,1)
+        desk.probeFolder = { _ in probes += 1; return true }
+        desk.reviewLastTurn()
+        try await settle(run)
+        XCTAssertEqual(probes,2)
+        XCTAssertEqual(run.sources.count,facts.count)
+        desk.workRoot = URL(fileURLWithPath:"/other")
+        XCTAssertFalse(desk.models.liveEnabled)
+        XCTAssertTrue(run.sources.isEmpty)
+        desk.holdContext = true
+        desk.models.liveEnabled = true
+        desk.hear(generalization)
+        try await settle(run)
+        XCTAssertEqual(probes,2)
+    }
+
     func testOffDoesNotCoachOrSaveInventedQuestions() async throws {
         let desk = desk()
         desk.manual = true

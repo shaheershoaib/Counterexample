@@ -16,11 +16,34 @@ final class Desk: ObservableObject {
     }
     var inspectWork: ((URL,String,String?,[String]) async -> [(String,String)])?
 
+    enum FolderAccess { case idle, checking, allowed, unavailable }
+    @Published private(set) var folderAccess = FolderAccess.idle
+    private var folderTask: Task<Void,Never>?
+    var probeFolder: ((URL) async -> Bool)?
+
+    private func prepareFolder() {
+        guard advising, !holdContext, folderAccess == .idle, let root = workRoot,
+              inspectWork == nil || probeFolder != nil else { return }
+        folderAccess = .checking
+        folderTask = Task { [weak self,probeFolder] in
+            guard !Task.isCancelled else { return }
+            let allowed: Bool
+            if let probeFolder { allowed = await probeFolder(root) }
+            else { allowed = await Task.detached { WorkEvidence.canList(root) }.value }
+            guard !Task.isCancelled, self?.workRoot == root else { return }
+            self?.folderAccess = allowed ? .allowed : .unavailable
+        }
+    }
+
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
         models = ReviewSettings(defaults:defaults)
         workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
+        models.onEnable = { [weak self] in self?.prepareFolder() }
         models.live.onWithdraw = { [weak self] in
+            self?.folderTask?.cancel()
+            self?.folderTask = nil
+            self?.folderAccess = .idle
             if self?.meeting.exchange != nil { self?.meeting.dismiss() }
         }
     }
@@ -28,7 +51,21 @@ final class Desk: ObservableObject {
     func workLookup(_ claim: String, project: String?, live: Bool = false) -> (() async -> WorkEvidence.Snapshot)? {
         guard !WorkEvidence.external(claim), let root = workRoot else { return nil }
         func lookup(_ scope: String?, _ repos: [String]) -> () async -> WorkEvidence.Snapshot {
-            { [inspectWork] in
+            { [weak self,inspectWork] in
+                if live {
+                    guard let self, !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
+                    self.prepareFolder()
+                    for _ in 0..<8 where self.folderAccess == .checking && !Task.isCancelled {
+                        try? await Task.sleep(for:.milliseconds(10))
+                    }
+                    guard !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
+                    if self.folderAccess == .checking {
+                        return WorkEvidence.Snapshot([],limitation:"Still waiting for folder access. Retry when access is ready.")
+                    }
+                    if self.folderAccess == .unavailable {
+                        return WorkEvidence.Snapshot([],limitation:"Git folder unavailable. Check folder access and retry.")
+                    }
+                }
                 if let inspectWork { return WorkEvidence.Snapshot(await inspectWork(root,claim,scope,repos)) }
                 return await WorkEvidence.snapshot(root:root,claim:claim,project:scope,repositories:repos,live:live)
             }
@@ -349,6 +386,7 @@ final class Desk: ObservableObject {
     func reviewLastTurn() {
         guard !ended, !example, !replaying, !meeting.turns.isEmpty else { return }
         guard models.canAdvise else { showingSettings = true; return }
+        if folderAccess == .unavailable { folderAccess = .idle }
         models.liveEnabled = true
         meeting.prepareLatest()
         refresh(newTurn:true)
