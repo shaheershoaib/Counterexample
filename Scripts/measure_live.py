@@ -5,16 +5,23 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def git(repo, *args, data=None):
-    return subprocess.run(["git", "-C", repo, *args], input=data, text=True,
+    # Use the same system Git and isolated environment as Live, including on hosted Macs.
+    env = dict(PATH="/usr/bin:/bin", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0", GIT_ATTR_NOSYSTEM="1")
+    return subprocess.run(["/usr/bin/git", "-C", repo, *args], input=data, text=True, env=env,
                           stdout=subprocess.PIPE, check=True, timeout=30).stdout.strip()
 
 
 def fixture(repo, files, count=1):
     repo.mkdir()
+    start = time.monotonic()
     git(repo, "init", "-q", "-b", "main")
+    if count > 1:
+        print(f"First system Git init during fixture setup: {(time.monotonic()-start)*1000:.1f} ms", file=sys.stderr)
     git(repo, "remote", "add", "origin", f"https://github.com/Example/{repo.name}.git")
     stream = []
     for i in range(count):
@@ -35,7 +42,6 @@ def fixture(repo, files, count=1):
 
 
 with tempfile.TemporaryDirectory(dir="/private/tmp") as temp:
-    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     root = Path(temp)
     fixture(root / "orchid-studio", {
         "demo/prototype/lib/api/bookings.ts": "// Prototype fakes. Viewing as simulates a role. The real app uses signed-in permissions.",
