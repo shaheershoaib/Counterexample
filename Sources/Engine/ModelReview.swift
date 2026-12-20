@@ -26,6 +26,15 @@ private struct LocalIntervention {
 public struct ModelReview {
     public enum Provider: String, CaseIterable {
         case codex = "Codex", apple = "Apple Intelligence", openAI = "OpenAI", anthropic = "Claude"
+
+        public var displayName: String {
+            switch self {
+            case .codex: "OpenAI (Codex sign-in)"
+            case .openAI: "OpenAI (API key)"
+            case .anthropic: "Anthropic (Claude API key)"
+            case .apple: rawValue
+            }
+        }
     }
 
     public enum Failure: String, LocalizedError {

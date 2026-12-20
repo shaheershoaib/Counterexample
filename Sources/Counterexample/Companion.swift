@@ -298,7 +298,7 @@ extension Desk {
 
     func inferProject(from text: String) {
         guard !example, !replaying, !checking, !ended, !paused, !holdContext,
-              choices.isEmpty, project == nil, !fetching else { return }
+              choices.isEmpty, project == nil, !fetching, !externalWork, !WorkEvidence.external(text) else { return }
         if linkLocalMatch(text) { return }
         if let name = match(text) { selectProject(name,automatic:true) }
     }
@@ -317,6 +317,7 @@ extension Desk {
         cancelLookups()
         let token = contextID
         holdContext = !automatic
+        if !automatic && name == nil { restrictToConversation() }
         project = name
         current.project = MeetingContext.scope(name,projects:projects,repositories:repositories)
         recallEnabled = current.project != nil && !ended
@@ -368,7 +369,7 @@ extension Desk {
     }
 
     func startReplay(_ text: String) {
-        let sources = manualSources
+        let sources = activeNotes
         reset()
         manualSources = sources
         holdContext = true

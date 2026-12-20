@@ -40,7 +40,25 @@ final class ReviewSettings: ObservableObject {
 
     let live = ReviewRun(coaching:true)
     let checkRun = ReviewRun()
-    @Published var liveEnabled = false { didSet { if !liveEnabled { live.withdraw() } } }
+    private var startedMeeting = false
+    @Published var liveEnabled = false {
+        didSet {
+            if liveEnabled { startedMeeting = true }
+            else { live.withdraw() }
+        }
+    }
+
+    func startMeeting() {
+        guard !startedMeeting else { return }
+        startedMeeting = true
+        if automaticLive && canAdvise { liveEnabled = true }
+    }
+
+    func endMeeting() {
+        liveEnabled = false
+        startedMeeting = false
+    }
+
     private(set) var authorization = UUID()
     var canAdvise: Bool {
         provider == .apple || (ready && search != .preview)
@@ -372,7 +390,7 @@ struct AdvisorSettings: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             Picker("Model provider",selection:$settings.provider) {
-                ForEach(ModelReview.Provider.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                ForEach(ModelReview.Provider.allCases,id:\.self) { Text($0.displayName).tag($0) }
             }.pickerStyle(.menu)
             if settings.provider == .apple {
                 Label(OnDevice.ready ? "Apple Intelligence is available" : "Apple Intelligence is unavailable",systemImage:"laptopcomputer")
@@ -401,7 +419,7 @@ struct AdvisorSettings: View {
                     }
                 }
                 Text(settings.provider == .codex
-                     ? "Uses your sign-in and usage limits in Codex for Mac. No API key required."
+                     ? "Uses your existing ChatGPT sign-in through Codex for Mac. No API key required."
                      : "Keys stay in memory until forgotten or quit. API charges may apply.")
                     .font(.callout).foregroundStyle(.secondary)
                 Divider()
@@ -564,7 +582,7 @@ struct ModelReviewView: View {
             } else {
                 Picker("Model",selection:$settings.provider) {
                     ForEach(ModelReview.Provider.allCases,id:\.self) { option in
-                        Text(option.rawValue).tag(option)
+                        Text(option.displayName).tag(option)
                     }
                 }.pickerStyle(.menu).disabled(run.busy || reviewing)
                 if !local {

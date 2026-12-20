@@ -789,6 +789,67 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testPauseBeforeFirstAudio() async throws {
+        let desk = Desk()
+        desk.retaining = false
+        desk.models.automaticLive = true
+        desk.client = "Zoom"
+        XCTAssertFalse(desk.idle)
+        var calls = 0
+        desk.models.live.perform = { _,_,_,_ in calls += 1; return "PASS" }
+        desk.models.liveEnabled = true
+        desk.models.liveEnabled = false
+        desk.routeAudio(.both)
+        desk.audio.onTurn?(.system,"UI edits in one app prove all other apps should be simple.",nil)
+        for _ in 0..<100 where desk.models.live.busy { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertFalse(desk.models.liveEnabled)
+        XCTAssertEqual(calls,0)
+    }
+
+    private func settle(_ desk: Desk) async throws {
+        for _ in 0..<250 where desk.models.live.busy || desk.indexing { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertFalse(desk.models.live.busy)
+    }
+    private func deskWithProjectNote() -> Desk {
+        let desk = Desk()
+        desk.retaining = false
+        desk.workRoot = URL(fileURLWithPath:"/fictional")
+        desk.inspectWork = { _,_,_,_ in [("Git Marigold","booking/approval.ts")] }
+        desk.manualSources = [("Notes","Marigold handles booking refund approval.")]
+        desk.rebuild()
+        desk.models.automaticLive = true
+        desk.manual = true
+        desk.models.live.perform = { _,_,_,_ in "PASS" }
+        return desk
+    }
+    func testConversationOnlyWithEarlierNote() async throws {
+        let desk = deskWithProjectNote()
+        try await settle(desk)
+        desk.selectProject(nil)
+        try await settle(desk)
+        desk.hear("The booking refund approval workflow took just a few hours.")
+        try await settle(desk)
+        let prompt = try XCTUnwrap(desk.models.live.requests.last)
+        XCTAssertFalse(prompt.contains("Marigold handles booking refund approval."))
+        XCTAssertFalse(prompt.contains("LOOKUP"))
+        desk.startReplay("Review booking refund approval.")
+        XCTAssertTrue(desk.manualSources.isEmpty)
+    }
+
+    func testExplicitExternalStatementAcrossTurns() async throws {
+        let desk = deskWithProjectNote()
+        try await settle(desk)
+        desk.hear("We are talking about the booking refund approval changes on their end.")
+        try await settle(desk)
+        XCTAssertTrue(desk.models.live.evidence.isEmpty)
+        desk.hear("The booking refund approval workflow took just a few hours.")
+        try await settle(desk)
+        let prompt = try XCTUnwrap(desk.models.live.requests.last)
+        XCTAssertTrue(prompt.contains("The change was reported on another system."))
+        XCTAssertFalse(prompt.contains("Marigold"))
+        XCTAssertFalse(prompt.contains("LOOKUP"))
+    }
+
     func testAutomaticProviderOnNewTypedAndAudioSessions() async throws {
         for provider in ModelReview.Provider.allCases {
             let suite = UUID().uuidString

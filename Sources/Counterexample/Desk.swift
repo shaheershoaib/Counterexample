@@ -64,7 +64,8 @@ final class Desk: ObservableObject {
         if let exchange = meeting.exchange {
             receive(Selection(text:([exchange.claim] + exchange.context).joined(separator:"\n"),notice:nil))
         } else if let cue = meeting.cue {
-            receive(Selection(text:cue.trigger,notice:nil))
+            let text = externalWork ? (meeting.context + [cue.trigger]).joined(separator:"\n") : cue.trigger
+            receive(Selection(text:text,notice:nil))
         }
     }
 
@@ -78,8 +79,14 @@ final class Desk: ObservableObject {
         return ([exchange.claim] + exchange.context.filter { $0.hasPrefix("Reply: ") }).joined(separator:"\n")
     }
 
+    var externalWork: Bool {
+        let claim = meeting.exchange?.claim ?? meeting.cue?.trigger ?? ""
+        let turns = meeting.exchange?.context ?? meeting.context
+        return WorkEvidence.external(([claim] + turns + [meeting.turns.last?.text ?? ""]).joined(separator:"\n"))
+    }
+
     private var reviewHits: [Passage] {
-        WorkEvidence.external(workClaim) ? [] : meeting.cue?.hits ?? []
+        externalWork ? [] : meeting.cue?.hits ?? []
     }
 
     private func meetingPreview(automatic: Bool) -> String {
@@ -98,9 +105,9 @@ final class Desk: ObservableObject {
 
     private var currentAdvice: ReviewMaterial {
         let turn = meeting.cueTurn?.id, scope = current.project, token = session
-        let context = workClaim, outside = WorkEvidence.external(context)
-        let off = (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
-        return ReviewMaterial(documents:outside ? [] : manualSources + foundSources,evidenceCount:reviewHits.count,
+        let context = workClaim, outside = externalWork
+        let off = outside || (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
+        return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,
                               work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
                               passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }
@@ -118,7 +125,7 @@ final class Desk: ObservableObject {
     var liveMaterial: ReviewMaterial {
         let id = meeting.cue?.id, thread = meeting.exchange?.id, version = revision, scope = current.project
         let latest = meeting.turns.last?.id
-        let files = example || replaying || WorkEvidence.external(workClaim) ? [] : manualSources + foundSources
+        let files = example || replaying || externalWork ? [] : activeSources
         return ReviewMaterial(documents:files,valid:{ [weak self] in
             guard let self else { return false }
             return self.meeting.turns.last?.id == latest && self.revision == version && self.meeting.exchange?.id == thread &&
@@ -144,11 +151,9 @@ final class Desk: ObservableObject {
     @Published var manual = false {
         didSet { if manual && !oldValue { prepareMeetingAI() } }
     }
-    private var preparedAI = false
     private func prepareMeetingAI() {
-        guard !preparedAI, !ended, !example, !replaying else { return }
-        preparedAI = true
-        if models.automaticLive && models.canAdvise { models.liveEnabled = true }
+        guard !ended, !example, !replaying else { return }
+        models.startMeeting()
     }
     var idle: Bool { canReplay && !manual && manualSources.isEmpty && !holdContext }
     var canReplay: Bool {
@@ -208,6 +213,15 @@ final class Desk: ObservableObject {
     var sourceTask: Task<Void,Never>?
     var manualSources: [(String,String)] = []
     var foundSources: [(String,String)] = []
+    private var excludedNotes = 0
+    var activeNotes: [(String,String)] { Array(manualSources.dropFirst(excludedNotes)) }
+    private var activeSources: [(String,String)] { activeNotes + foundSources }
+
+    func restrictToConversation() {
+        importer?.cancel()
+        session = UUID()
+        excludedNotes = manualSources.count
+    }
     var holdContext = false
     var replaying = false
     var callStart = Date()
@@ -247,11 +261,11 @@ final class Desk: ObservableObject {
     }
 
     func reset(sample: Bool = false, switching: Bool = false) {
-        models.liveEnabled = false
+        models.endMeeting()
         audio.stop()
         current = Conversation()
         manual = false
-        preparedAI = false
+        excludedNotes = 0
         nextVoice = 1
         recallEnabled = false
         retaining = true
@@ -315,7 +329,7 @@ final class Desk: ObservableObject {
             current.turns.append(turn)
             current.updated = Date()
         }
-        if !WorkEvidence.external(text) { inferProject(from:text) }
+        inferProject(from:text)
         if meeting.cue?.id != old || meeting.exchange?.id != exchange { refresh(newTurn:true) }
         checkpoint()
     }
@@ -571,10 +585,18 @@ final class Desk: ObservableObject {
 
     func addNote(_ text: String, name: String) {
         indexing = true
-        importer = Task { await attach([(name, text)], requested: 1) }
+        let current = session
+        importer = Task {
+            guard current == session else { return }
+            await attach([(name, text)], requested: 1)
+        }
     }
 
     private func attach(_ files: [(String,String)], requested: Int) async {
+        if excludedNotes > 0 {
+            manualSources = activeNotes
+            excludedNotes = 0
+        }
         let existing = manualSources.count
         var count = manualSources.reduce(0) { $0 + $1.1.components(separatedBy:"\n").count }
         for (name, text) in files {
@@ -598,7 +620,7 @@ final class Desk: ObservableObject {
         let available = records.filter { $0.id != current.id }
         let before = min(appointment?.start ?? callStart,callStart)
         meeting.recall = Recall(available,scope:recallEnabled ? current.project : nil,before:before)
-        sourceNames = (manualSources + foundSources).map(\.0) + meeting.recall.sources
+        sourceNames = activeSources.map(\.0) + meeting.recall.sources
         if meeting.cue != nil {
             meeting.reconsider()
             refresh()
@@ -611,7 +633,7 @@ final class Desk: ObservableObject {
     func rebuild() {
         let token = UUID()
         revision = token
-        let files = manualSources + foundSources
+        let files = activeSources
         sourceNames = files.map(\.0) + meeting.recall.sources
         indexing = !files.isEmpty
         if files.isEmpty {
@@ -646,6 +668,7 @@ final class Desk: ObservableObject {
             importer?.cancel()
             session = UUID()
             manualSources = []
+            excludedNotes = 0
         }
         project = nil
         meeting.coach = Coach()
