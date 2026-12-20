@@ -1,0 +1,35 @@
+name: Performance
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  scale:
+    name: Performance at scale
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load the trusted checker
+        run: |
+          trusted="$BASE_SHA"
+          # Only the initial PR targets the pre-checker revision. Pin its separately reviewed bootstrap.
+          if [[ "$BASE_SHA" == "48a51a9dd26c4c20a1c59af49237223caf2d8f82" ]]; then
+            trusted="5176148e8d8408c6ef4355bfc80c35316f489395"
+          fi
+          git show "$trusted:.ci/performance/scale.py" > "$RUNNER_TEMP/scale.py"
+      - name: Measure the candidate
+        run: python3 -I "$RUNNER_TEMP/scale.py" ci --base "$BASE_SHA" --out "$RUNNER_TEMP/performance.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance
+          path: ${{ runner.temp }}/performance.json
+          retention-days: 7
