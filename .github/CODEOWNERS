@@ -1,0 +1,6 @@
+/.github/CODEOWNERS @shaheershoaib
+/.github/workflows/performance.yml @shaheershoaib
+/.ci/performance/ @shaheershoaib
+/.performance-at-scale.json @shaheershoaib
+/Scripts/measure_live.py @shaheershoaib
+/Tests/EngineTests/LivePerformanceTests.swift @shaheershoaib

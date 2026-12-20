@@ -636,6 +636,24 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertTrue(run.sources.isEmpty)
     }
 
+    func testWithdrawWhileWaitingForFolderDoesNotInspectOrSend() async throws {
+        let desk = desk()
+        var release: CheckedContinuation<Bool,Never>?
+        desk.probeFolder = { _ in await withCheckedContinuation { release = $0 } }
+        desk.inspectWork = { _,_,_,_ in XCTFail("Scope withdrawn"); return [] }
+        desk.models.live.perform = { _,_,_,_ in XCTFail("Consent withdrawn"); return "PASS" }
+        desk.models.automaticLive = true
+        desk.manual = true
+        desk.hear(generalization)
+        for _ in 0..<50 where release == nil { try await Task.sleep(for:.milliseconds(1)) }
+        XCTAssertNotNil(release)
+        desk.models.liveEnabled = false
+        release?.resume(returning:true)
+        try await Task.sleep(for:.milliseconds(100))
+        XCTAssertEqual(desk.folderAccess,.idle)
+        XCTAssertTrue(desk.models.live.requests.isEmpty)
+    }
+
     func testOldFolderDecisionCannotCrossIntoAnotherMeeting() async throws {
         let desk = desk()
         var release: CheckedContinuation<Bool,Never>?

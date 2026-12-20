@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "source": "Synthetic Live profile. Authorized local aggregate of six Git repositories, two matching UI commits, six facts and two related routes. Stress the product limits of twelve repositories, 512 commits, 300 turns. Contrast a single turn without attached sources. One interactive user. Timings cover the app with a fictional provider, excluding actual network inference.",
+  "command": [
+    "python3",
+    "Scripts/measure_live.py"
+  ],
+  "cases": {
+    "typed": {
+      "volume": {
+        "repositories": 6,
+        "history": 512
+      },
+      "distribution": {
+        "sparse": 5,
+        "uiCommits": 2,
+        "turns": 1
+      },
+      "concurrency": 1,
+      "checks": {
+        "records": 6,
+        "wording": true,
+        "grounded": true,
+        "unsaved": true,
+        "automatic": true
+      },
+      "sql": false,
+      "limits": {
+        "first_ms": 1500,
+        "median_ms": 1000,
+        "p95_ms": 1400,
+        "bytes": 32000,
+        "trips": 1
+      }
+    },
+    "audio": {
+      "volume": {
+        "repositories": 12,
+        "history": 512
+      },
+      "distribution": {
+        "sparse": 11,
+        "uiCommits": 2,
+        "turns": 300
+      },
+      "concurrency": 1,
+      "checks": {
+        "records": 6,
+        "wording": true,
+        "grounded": true,
+        "unsaved": true,
+        "automatic": true
+      },
+      "sql": false,
+      "limits": {
+        "first_ms": 1500,
+        "median_ms": 1000,
+        "p95_ms": 1400,
+        "bytes": 32000,
+        "trips": 1
+      }
+    },
+    "conversation": {
+      "volume": {
+        "turns": 1
+      },
+      "distribution": {
+        "withoutProject": 1
+      },
+      "concurrency": 1,
+      "checks": {
+        "records": 0,
+        "wording": true,
+        "grounded": true,
+        "unsaved": true,
+        "automatic": true
+      },
+      "sql": false,
+      "limits": {
+        "first_ms": 500,
+        "median_ms": 150,
+        "p95_ms": 300,
+        "bytes": 32000,
+        "trips": 1
+      }
+    }
+  }
+}

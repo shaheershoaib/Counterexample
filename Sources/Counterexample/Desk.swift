@@ -19,6 +19,7 @@ final class Desk: ObservableObject {
     enum FolderAccess { case idle, checking, allowed, unavailable }
     @Published private(set) var folderAccess = FolderAccess.idle
     private var folderTask: Task<Void,Never>?
+    private var folderWaiter: AsyncStream<Void>.Continuation?
     var probeFolder: ((URL) async -> Bool)?
 
     private func prepareFolder() {
@@ -32,6 +33,8 @@ final class Desk: ObservableObject {
             else { allowed = await Task.detached { WorkEvidence.canList(root) }.value }
             guard !Task.isCancelled, self?.workRoot == root else { return }
             self?.folderAccess = allowed ? .allowed : .unavailable
+            self?.folderWaiter?.finish()
+            self?.folderWaiter = nil
         }
     }
 
@@ -43,6 +46,8 @@ final class Desk: ObservableObject {
         models.live.onWithdraw = { [weak self] in
             self?.folderTask?.cancel()
             self?.folderTask = nil
+            self?.folderWaiter?.finish()
+            self?.folderWaiter = nil
             self?.folderAccess = .idle
             if self?.meeting.exchange != nil { self?.meeting.dismiss() }
         }
@@ -53,10 +58,21 @@ final class Desk: ObservableObject {
         func lookup(_ scope: String?, _ repos: [String]) -> () async -> WorkEvidence.Snapshot {
             { [weak self,inspectWork] in
                 if live {
-                    guard let self, !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
+                    guard let self, self.advising, self.workRoot == root, !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
                     self.prepareFolder()
                     if self.folderAccess == .checking {
-                        try? await Task.sleep(for:.milliseconds(50),tolerance:.milliseconds(2))
+                        // Race permission against the coalescing window. A prompt can block indefinitely.
+                        let (stream,waiter) = AsyncStream<Void>.makeStream()
+                        self.folderWaiter?.finish()
+                        self.folderWaiter = waiter
+                        let timeout = Task {
+                            try await Task.sleep(for:.milliseconds(50),tolerance:.milliseconds(2))
+                            waiter.finish()
+                        }
+                        var iterator = stream.makeAsyncIterator()
+                        _ = await iterator.next()
+                        timeout.cancel()
+                        guard self.folderAccess != .idle, self.advising, self.workRoot == root else { return WorkEvidence.Snapshot([]) }
                     }
                     guard !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
                     if self.folderAccess == .checking {
