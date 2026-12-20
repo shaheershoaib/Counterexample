@@ -29,6 +29,40 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(run.busy)
     }
 
+    func testLocalLiveCitationsWhenWorkIsAvailable() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.models.provider = .apple
+        desk.manual = true
+        desk.models.liveEnabled = true
+        var input = ""
+        run.perform = { _,_,_,prompt in
+            input = prompt
+            return "SAY: Booking real slots could need more work.\nThe schedule uses sample slots [R2]."
+        }
+        desk.hear(claim)
+        try await settle(run)
+        XCTAssertTrue(input.contains("Use a supplied Git label in the reason"))
+        XCTAssertFalse(input.contains("No digits."))
+        XCTAssertTrue(run.recommendation.contains("[R2]"))
+    }
+
+    func testMeetingDoesNotSuggestAskingTheQuestionJustHeard() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.retaining = false
+        desk.manual = true
+        desk.models.liveEnabled = true
+        let line = "Should a manager remove the courier from dispatch?"
+        run.perform = { _,_,_,_ in "ASK: " + line + "\nDispatch needs an owner." }
+        desk.hear(line,speaker:.others)
+        try await settle(run)
+        XCTAssertTrue(run.quiet)
+        XCTAssertNil(run.spokenLine)
+        run.perform = { _,_,_,_ in "ASK: What happens to packages already assigned to the courier?\nRemoving a courier may leave deliveries unassigned." }
+        desk.hear("Should dispatch remove the courier right now?",speaker:.others)
+        try await settle(run)
+        XCTAssertTrue(run.spokenLine?.contains("packages") == true)
+    }
+
     func testLiveExplanationSurvivesAcknowledgementAndRaisedSuggestion() async throws {
         for marked in [false,true] {
             let desk = Desk(), run = desk.models.live

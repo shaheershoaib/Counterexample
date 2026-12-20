@@ -111,6 +111,7 @@ final class ReviewSettings: ObservableObject {
 struct ReviewMaterial {
     var documents: [(String,String)] = []
     var evidenceCount = 0
+    var heardQuestion: String?
     var previousSuggestion: String?
     var work: (() async -> WorkEvidence.Snapshot)?
     var turnID: UUID?
@@ -320,6 +321,9 @@ final class ReviewRun: ObservableObject {
                         sources.append(line)
                         preview += "\n" + line
                     }
+                    if live && provider == .apple && !sources.isEmpty {
+                        preview += "\nUse a supplied Git label in the reason if intervening. Otherwise PASS."
+                    }
                     if let limitation, preview.count + limitation.count < 6450 {
                         preview += "\nSearch coverage: " + limitation
                     }
@@ -376,7 +380,8 @@ final class ReviewRun: ObservableObject {
                     if live {
                         let advice = try ModelReview.liveAssessment(result,citations:citations,work:work)
                         let repeated = advice.line.map { line in
-                            material.previousSuggestion?.caseInsensitiveCompare(line) == .orderedSame
+                            material.previousSuggestion?.caseInsensitiveCompare(line) == .orderedSame ||
+                            material.heardQuestion?.caseInsensitiveCompare(line) == .orderedSame
                         } ?? false
                         line = repeated ? nil : advice.line
                         result = repeated ? "" : advice.answer

@@ -160,7 +160,7 @@ final class Desk: ObservableObject {
             let turns = exchange?.context ?? meeting.liveContext
             let hits = reviewHits.map { $0.source + " · " + $0.text }
             var preview = ModelReview.preview(claim:exchange?.claim ?? cue.trigger,evidence:hits,
-                                              conversation:turns,live:true,external:externalWork)
+                                              conversation:turns,live:true,external:externalWork,structured:models.provider == .apple)
             if meeting.wantsExplanation {
                 preview += "\nThe latest turn asks for an explanation. Give the missing causal step and a different concrete consequence."
                 if let line = previousSuggestion {
@@ -193,7 +193,10 @@ final class Desk: ObservableObject {
         let turn = meeting.cueTurn?.id, scope = current.project, token = session
         let context = workClaim, outside = externalWork
         let off = outside || (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
-        return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,previousSuggestion:previousSuggestion ?? (meeting.wantsExplanation ? meeting.exchange?.question : nil),
+        let heard = meeting.turns.last?.text
+        return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,
+                              heardQuestion:heard?.hasSuffix("?") == true ? heard : nil,
+                              previousSuggestion:previousSuggestion ?? (meeting.wantsExplanation ? meeting.exchange?.question : nil),
                               work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
                               passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }

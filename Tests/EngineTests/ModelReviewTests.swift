@@ -8,6 +8,29 @@ final class ModelReviewTests: XCTestCase {
         XCTAssertEqual(Set(prompts).count,1)
     }
 
+    func testLiveFocusesOnLatestCorrection() throws {
+        let start = "We could drop this package."
+        let latest = "We only need to change the label."
+        let text = ModelReview.preview(claim:latest,evidence:[],conversation:[start],live:true)
+        XCTAssertLessThan(try XCTUnwrap(text.range(of:start)).lowerBound,try XCTUnwrap(text.range(of:latest)).lowerBound)
+        let reply = ModelReview.preview(claim:start,evidence:[],conversation:["Reply: " + latest],live:true)
+        XCTAssertTrue(reply.contains("Latest turn\nReply: " + latest))
+        let thread = ModelReview.preview(claim:latest,evidence:[],conversation:["Room: " + start,
+            "Challenge raised, not evidence. Question: Which label?", "Reply: The return address."],live:true)
+        let position = try XCTUnwrap(thread.range(of:latest)).lowerBound
+        XCTAssertLessThan(try XCTUnwrap(thread.range(of:start)).lowerBound,position)
+        XCTAssertLessThan(position,try XCTUnwrap(thread.range(of:"Which label?")).lowerBound)
+    }
+
+    func testStructuredLiveDoesNotAskForFreeTextOrInventedSources() {
+        let local = ModelReview.preview(claim:"Only one person receives the alert.",evidence:[],live:true,structured:true)
+        XCTAssertFalse(local.contains("SAY:"))
+        XCTAssertFalse(local.contains("ASK:"))
+        XCTAssertFalse(local.contains("R citation"))
+        XCTAssertTrue(local.contains("PASS"))
+        XCTAssertTrue(local.contains("Only one person"))
+    }
+
     func testExactPreviewAndProviderIsolation() async throws {
         let edited = "Evaluate what this prototype tested."
         for provider in [ModelReview.Provider.openAI,.anthropic] {
