@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -50,5 +51,5 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as temp:
     output = root / ".measurements"
     env = dict(os.environ, CX_MEASURE_DIR=temp, CX_HISTORY=json.dumps(counts), CX_UI=str(len(ui.splitlines())))
     subprocess.run(["swift", "test", "--filter", "LivePerformanceTests/testLiveScale"],
-                   env=env, stdout=subprocess.DEVNULL, check=True, timeout=1200)
+                   env=env, stdout=sys.stderr, check=True, timeout=1200)
     print(output.read_text())

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import XCTest
 @testable import Counterexample
 
@@ -22,8 +23,17 @@ final class SelectionTests: XCTestCase {
         var result: Selection?
         let service = SelectionService { result = $0 }
         var error: NSString?
+        let secure = IsSecureEventInputEnabled()
         service.checkSelection(board,userData:nil,error:&error)
-        XCTAssertEqual(result?.text,"Every purchase gets a receipt.")
+        if secure {
+            XCTAssertNil(result?.text)
+            XCTAssertEqual(result?.notice,"Protected input. Choose non-sensitive text in another field.")
+        } else {
+            XCTAssertEqual(result?.text,"Every purchase gets a receipt.")
+            XCTAssertNil(result?.notice)
+        }
+        let unprotected = Selection.read(allowed:true,secure:false) { board.string(forType:.string) }
+        XCTAssertEqual(unprotected.text,"Every purchase gets a receipt.")
         XCTAssertNil(error)
         XCTAssertEqual(board.string(forType:.string),"  Every purchase gets a receipt.  ")
     }

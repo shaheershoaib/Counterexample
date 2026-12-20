@@ -30,19 +30,14 @@ final class LivePerformanceTests: XCTestCase {
                 desk.updateCatalog([])
                 desk.models.automaticLive = true
                 if audio { desk.routeAudio(.system) } else { desk.manual = true }
-                var calls = 0
+                var calls = 0, delivered = false
                 let line = git ? "The demo simulates roles, but production may need to enforce permissions." :
                     "If the edit changes saved data, it may need server work."
                 run.perform = { provider,_,_,prompt in
                     calls += 1
-                    XCTAssertEqual(provider,.codex)
-                    XCTAssertTrue(prompt.contains(claim))
-                    XCTAssertFalse(prompt.contains("other-"))
-                    if git {
-                        XCTAssertEqual(run.sources.count,6)
-                        XCTAssertTrue(run.sources.allSatisfy { prompt.contains($0) })
-                        XCTAssertTrue(prompt.contains("simulated role selection"))
-                    } else { XCTAssertFalse(prompt.contains("[R")) }
+                    let complete = git ? (run.sources.count == 6 && run.sources.allSatisfy { prompt.contains($0) }
+                        && prompt.contains("simulated role selection")) : !prompt.contains("[R")
+                    delivered = provider == .codex && prompt.contains(claim) && !prompt.contains("other-") && complete
                     return "SAY: " + line + (git ? "\nThe demo simulates role selection [R3]." : "\nOne project cannot establish effort for another.")
                 }
                 let start = ContinuousClock.now
@@ -59,7 +54,11 @@ final class LivePerformanceTests: XCTestCase {
                     && facts.contains("/api/booking/") && facts.contains("/api/bookings/") && run.recommendation.contains("[R3]"))
                     : run.evidence.isEmpty && !run.recommendation.contains("[")
                 turns = desk.meeting.turns.count
-                let checks: [String:Any] = ["records":run.sources.count,"grounded":grounded,
+                if !delivered || !grounded || desk.wording != line || calls != 1 {
+                    print("Live benchmark",name,samples.count,ms,"ms",calls,"calls",run.sources.count,
+                          "records, delivered",delivered,"grounded",grounded,run.limitation ?? run.error)
+                }
+                let checks: [String:Any] = ["records":run.sources.count,"grounded":grounded && delivered,
                     "wording":!run.busy && desk.wording == line && run.error.isEmpty,
                     "unsaved":desk.records.isEmpty && desk.current.turns.isEmpty,
                     "automatic":desk.project == nil && desk.models.liveEnabled && calls == 1]
