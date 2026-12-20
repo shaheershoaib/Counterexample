@@ -338,6 +338,17 @@ public enum WorkEvidence {
         // Read only committed objects. No checkout, shell, credential helpers, hooks, external diff or lazy fetch.
         func git(_ name: String, _ arguments: [String]) -> String? {
             guard active else { return nil }
+            #if DEBUG
+            let begin = ContinuousClock.now
+            var launched: ContinuousClock.Instant?, drained: ContinuousClock.Instant?
+            defer {
+                let end = ContinuousClock.now
+                if end - begin > .milliseconds(50), ProcessInfo.processInfo.environment["CX_MEASURE_DIR"] != nil {
+                    let launch = launched ?? end, drain = drained ?? end
+                    print("Slow Git",arguments[0],"setup + launch",launch - begin,"read",drain - launch,"exit",end - drain)
+                }
+            }
+            #endif
             let process = Process(), output = Pipe()
             process.executableURL = URL(fileURLWithPath:"/usr/bin/git")
             process.currentDirectoryURL = root
@@ -353,6 +364,9 @@ public enum WorkEvidence {
             let finished = DispatchSemaphore(value:0)
             process.terminationHandler = { _ in finished.signal() }
             do { try process.run() } catch { return nil }
+            #if DEBUG
+            launched = .now
+            #endif
             let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
             DispatchQueue.global().asyncAfter(deadline:deadline,execute:timeout)
             defer {
@@ -364,6 +378,9 @@ public enum WorkEvidence {
                 guard active, data.count + bytes.count <= 384_000 else { return nil }
                 data.append(bytes)
             }
+            #if DEBUG
+            drained = .now
+            #endif
             guard finished.wait(timeout:deadline) == .success, process.terminationStatus == 0, active else { return nil }
             return String(data:data,encoding:.utf8)
         }
