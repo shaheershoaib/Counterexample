@@ -6,6 +6,10 @@ final class ModelReviewTests: XCTestCase {
         let prompts = ["We should replace our host.", "We can ship every UI update immediately.", "Our last venue sold out, so this one will too."]
             .map { ModelReview.preview(claim:$0,evidence:[],live:true).components(separatedBy:"\nClaim\n").first }
         XCTAssertEqual(Set(prompts).count,1)
+        for prompt in prompts {
+            XCTAssertTrue(prompt?.contains("Grant the reported premise") == true)
+            XCTAssertTrue(prompt?.contains("Lead with the concrete") == true)
+        }
     }
 
     func testLivePreparedExampleIsSeparateAndOptional() throws {
