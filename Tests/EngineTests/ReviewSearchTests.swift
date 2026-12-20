@@ -3,6 +3,27 @@ import XCTest
 @testable import Counterexample
 
 final class ReviewSearchTests: XCTestCase {
+    @MainActor func testLiveLookupCannotReviveAnIncidentalMatch() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.retaining = false
+        desk.holdContext = true
+        desk.manual = true
+        desk.models.liveEnabled = true
+        desk.manualSources = [("Notes","Sam made edits to the tour.\nSam sent the PDF.\nSam edited the UI for refunds.")]
+        var requests = [String]()
+        run.perform = { _,_,_,prompt in
+            requests.append(prompt)
+            return requests.count == 1 ? "LOOKUP Sam" : "PASS"
+        }
+        desk.hear("Did Sam make UI edits?")
+        for _ in 0..<200 where run.busy { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertEqual(requests.count,2)
+        let last = try XCTUnwrap(requests.last)
+        XCTAssertFalse(last.contains("PDF") || last.contains("the tour"))
+        XCTAssertTrue(last.contains("[Notes:3]"))
+        XCTAssertEqual(run.evidence.count,1)
+    }
+
     @MainActor func testAdvisorStartsOnlyWithConsentAndStaysScoped() async throws {
         let desk = Desk()
         desk.retaining = false

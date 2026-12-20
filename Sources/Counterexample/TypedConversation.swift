@@ -103,7 +103,7 @@ struct TypedConversation: View {
         if let line = advice.line {
             let ask = line.hasSuffix("?")
             HStack {
-                Label(advice.raised ? (ask ? "Asked" : "Said") : (ask ? "Ask this" : "Say this"),systemImage:"bubble.left")
+                Label(advice.raised ? (ask ? "Asked" : "Said") : advice.prepared ? "Say why" : (ask ? "Ask this" : "Say this"),systemImage:"bubble.left")
                     .font(.callout.weight(.semibold)).foregroundStyle(ink)
                 Spacer()
                 Button("Copy") { desk.copy(line) }.buttonStyle(.borderless)
@@ -118,6 +118,9 @@ struct TypedConversation: View {
         if !advice.reason.isEmpty {
             Text(verbatim:advice.reason).font(.readingBody).foregroundStyle(.secondary)
                 .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+        }
+        if let example = advice.example {
+            PreparedExample(text:example,copy:desk.copy).id(example)
         }
         if !advice.status.isEmpty && (!current || run.quiet) {
             Text(advice.status).font(.callout).foregroundStyle(.secondary)

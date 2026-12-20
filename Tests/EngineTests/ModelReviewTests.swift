@@ -8,6 +8,31 @@ final class ModelReviewTests: XCTestCase {
         XCTAssertEqual(Set(prompts).count,1)
     }
 
+    func testLivePreparedExampleIsSeparateAndOptional() throws {
+        let point = "A household can share a number."
+        let base = "SAY: " + point + "\nA phone identifies a line, not necessarily a person [A]."
+        let example = "If siblings register on one phone, the second registration could overwrite the first."
+        for (suffix,expected) in [("",false),("\nWHY: " + example,true),("\nWHY: " + point,false),
+             ("\nWHY: A decision costs 89 dollars.",false),("\nWHY: See the other record [R9].",false),
+             ("\nWHY: Can you give me an example?",false),("\nWHY: " + example + "\nWHY: " + point,false)] {
+            let advice = try ModelReview.liveAssessment(base + suffix,citations:["[A]"],work:[])
+            XCTAssertEqual(advice.line,point)
+            XCTAssertEqual(advice.example,expected ? example : nil)
+            XCTAssertFalse(advice.answer.contains("WHY:"))
+        }
+        XCTAssertNil(try ModelReview.liveAssessment("PASS",citations:[],work:[]).example)
+        XCTAssertFalse(ModelReview.preview(claim:point,evidence:[]).contains("WHY:"))
+    }
+
+    func testReportedTurnIsNeverIndependentEvidence() throws {
+        let reply = "ASK: Who should get the reminder?\nThe recipient is undecided. [Latest turn]"
+        let advice = try ModelReview.liveAssessment(reply,citations:[],work:[])
+        XCTAssertEqual(advice.answer,"The recipient is undecided. (From this meeting)")
+        XCTAssertThrowsError(try ModelReview.liveAssessment(reply,citations:[],work:["[R1]"]))
+        XCTAssertThrowsError(try ModelReview.liveAssessment(reply + " [Other turn]",citations:[],work:[]))
+        XCTAssertThrowsError(try ModelReview.assessment("Undecided. [Latest turn]",citations:[],work:[]))
+    }
+
     func testLiveFocusesOnLatestCorrection() throws {
         let start = "We could drop this package."
         let latest = "We only need to change the label."

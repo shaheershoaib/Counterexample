@@ -1,9 +1,35 @@
 import XCTest
+import SwiftUI
 import CryptoKit
 @testable import Engine
 @testable import Counterexample
 
 final class WorkspaceMemoryTests: XCTestCase {
+    @MainActor func testTypedPreparedExplanationStaysInsideLive() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.retaining = false
+        desk.manual = true
+        desk.models.liveEnabled = true
+        let extra = "If two family members share a phone, one booking could replace the other when we match by phone alone."
+        run.perform = { _,_,_,_ in
+            "ASK: Can several people share the same number?\nThe rule assumes one number per person.\nWHY: " + extra
+        }
+        desk.hear("All we need is a phone number to match returning guests.")
+        while run.busy { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertEqual(run.example,extra)
+        let size = NSHostingView(rootView:Workspace(desk:desk)).fittingSize
+        XCTAssertEqual(size.width,536,accuracy:1)
+        XCTAssertLessThanOrEqual(size.height,740)
+        desk.hear("How so?")
+        XCTAssertTrue(run.prepared)
+        XCTAssertNil(run.example)
+        XCTAssertEqual(run.spokenLine,extra)
+        XCTAssertTrue(desk.records.isEmpty)
+        desk.clearSources()
+        XCTAssertTrue(run.history.isEmpty)
+        XCTAssertNil(run.spokenLine)
+    }
+
     @MainActor func testPersistentChallengesAndDeletion() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

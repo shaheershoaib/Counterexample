@@ -2,6 +2,17 @@ import XCTest
 @testable import Engine
 
 final class MeetingTests: XCTestCase {
+    func testDirectExplanationExcludesNewFacts() {
+        for text in ["Why?", "Riley asked why?", "How so?", "Can you give an example?",
+                     "We removed the limit and Riley asked why?", "Why for another branch?", "New topic, why?"] {
+            var meeting = Meeting()
+            meeting.hear("A refund can use the original card.",speaker:.others,advising:true)
+            meeting.asked("That may fail if the original card has expired.")
+            meeting.hear(text,speaker:.others,advising:true)
+            XCTAssertEqual(meeting.directExplanation,["Why?", "Riley asked why?", "How so?", "Can you give an example?"].contains(text),text)
+        }
+    }
+
     func testShortClarificationsRetainTheDecisionAndRespectTopicBoundaries() {
         for question in ["Why?", "How so?", "Lee asked why?", "What do you mean?", "Can you explain?"] {
             var meeting = Meeting()

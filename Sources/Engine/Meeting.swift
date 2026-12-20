@@ -2,6 +2,14 @@ import Foundation
 public struct Meeting {
     public var coach = Coach()
     public var recall = Recall()
+
+    public mutating func prepareLiveEvidence(for text: String, projects: [String]) -> Set<String> {
+        let subject = Coach.liveSubject(text,projects:projects)
+        let remembered = recall.suggest(text)?.hits.filter { Coach.supports($0,subject:subject) } ?? []
+        let hits = remembered.isEmpty ? coach.rank(text,prior:context,subject:subject) : remembered
+        cue?.hits = hits
+        return subject
+    }
     public var mode = Mode.demo
     public private(set) var turns: [Turn] = []
     public var names: [Int:String] = [:]
@@ -67,6 +75,11 @@ public struct Meeting {
     }
 
     public private(set) var explanationTarget: UUID?
+    public var directExplanation: Bool {
+        guard let reply = exchange?.reply, wantsExplanation else { return false }
+        return reply.wholeMatch(of:#/(?i)(?:[\p{L}'’-]+ (?:asks?|asked|says?|said)\s*[:,]?\s*["'“]?)?(?:why|how so|how come|why is that|why does that matter|can you give an example|for example|what do you mean)[?!. "'”]*/#) != nil
+    }
+
     public var wantsExplanation: Bool { exchange?.reply.map(Self.elaboration) == true }
 
     public var liveContext: [String] {
@@ -120,7 +133,7 @@ public struct Meeting {
         exchangeTurn = sourceTurn
         if advising {
             cuePosition = sourceTurn
-            cue = Cue(kind:"Follow-up",question:"",hits:coach.rank(text,prior:[claim,question],prototype:prototype),trigger:text)
+            cue = Cue(kind:"Follow-up",question:"",hits:[],trigger:text)
             return true
         }
         let fallback = Coach.reply(to:next)
@@ -181,8 +194,7 @@ public struct Meeting {
             let prior = Array(history.dropLast().suffix(priorCount()))
             guard speaker == .typed || turn.hasSuffix("?") || turn.split(whereSeparator:\.isWhitespace).count >= 4 ||
                   Self.elaboration(turn) || suggest(turn,speaker:speaker,prior:prior,force:false) != nil else { return }
-            let hits = recall.suggest(turn)?.hits ?? coach.rank(turn,prior:prior)
-            cue = Cue(kind:"Claim",question:"",hits:hits,trigger:turn)
+            cue = Cue(kind:"Claim",question:"",hits:[],trigger:turn)
             cuePosition = sourceTurn
             discarded = nil
             return

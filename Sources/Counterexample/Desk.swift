@@ -189,13 +189,20 @@ final class Desk: ObservableObject {
         models.liveEnabled && models.canAdvise && !example && !replaying && !ended
     }
 
-    private var currentAdvice: ReviewMaterial {
+    private func currentAdvice(subject: Set<String>) -> ReviewMaterial {
         let turn = meeting.cueTurn?.id, scope = current.project, token = session
         let context = workClaim, outside = externalWork
         let off = outside || (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
         let heard = meeting.turns.last?.text
+        let version = revision, selected = project, held = holdContext, catalog = repositories
+        let grant = models.authorization, ready = !indexing && !fetching
         return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,
-                              heardQuestion:heard?.hasSuffix("?") == true ? heard : nil,
+                              subject:subject,reuseAllowed:{ [weak self] in
+            guard let self, ready, !self.indexing, !self.fetching else { return false }
+            return self.advising && self.session == token && self.revision == version &&
+                self.current.project == scope && self.project == selected && self.holdContext == held &&
+                self.repositories == catalog && self.models.authorization == grant && self.externalWork == outside
+        },heardQuestion:heard?.hasSuffix("?") == true ? heard : nil,
                               previousSuggestion:previousSuggestion ?? (meeting.wantsExplanation ? meeting.exchange?.question : nil),
                               work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
                               passages:livePassages,valid:{ [weak self] in
@@ -405,6 +412,7 @@ final class Desk: ObservableObject {
         let old = meeting.cue?.id
         let exchange = meeting.exchange?.id
         if let voice { nextVoice = max(nextVoice,voice + 1) }
+        let preceding = meeting.turns.last?.id
         let previousLine = models.live.spokenLine
         meeting.hear(text,force:force,speaker:speaker,voice:voice,wording:wording,advising:advising)
         if let previousLine, meeting.exchange?.id != exchange, meeting.exchange?.reply == nil,
@@ -419,7 +427,12 @@ final class Desk: ObservableObject {
             current.updated = Date()
         }
         inferProject(from:text)
-        if meeting.cue?.id != old || meeting.exchange?.id != exchange { refresh(newTurn:true) }
+        if meeting.cue?.id != old || meeting.exchange?.id != exchange {
+            if advising, meeting.directExplanation, let preceding, let turn = meeting.cueTurn?.id,
+               models.live.explain(from:preceding,for:turn) {
+                refresh()
+            } else { refresh(newTurn:true) }
+        }
         checkpoint()
     }
 
@@ -480,9 +493,12 @@ final class Desk: ObservableObject {
     func refresh(newTurn: Bool = false) {
         generation?.cancel()
         let advisor = models.live
-        if newTurn || (meeting.cue == nil && meeting.exchange?.reply == nil) { advisor.cancel() }
+        let awaitingReply = meeting.exchange != nil && meeting.exchange?.reply == nil
+        if !awaitingReply && (newTurn || meeting.cue == nil) { advisor.cancel() }
         if advising && newTurn && (meeting.cue != nil || meeting.exchange?.reply != nil) {
-            advisor.advise(models,preview:meetingPreview(automatic:true),material:currentAdvice)
+            let topic = externalWork ? "" : workClaim
+            let subject = meeting.prepareLiveEvidence(for:topic,projects:projects)
+            advisor.advise(models,preview:meetingPreview(automatic:true),material:currentAdvice(subject:subject))
         }
         showAlternative = false
         alternative = nil

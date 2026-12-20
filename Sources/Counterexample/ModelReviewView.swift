@@ -111,6 +111,8 @@ final class ReviewSettings: ObservableObject {
 struct ReviewMaterial {
     var documents: [(String,String)] = []
     var evidenceCount = 0
+    var subject: Set<String>?
+    var reuseAllowed: @MainActor () -> Bool = { false }
     var heardQuestion: String?
     var previousSuggestion: String?
     var work: (() async -> WorkEvidence.Snapshot)?
@@ -127,6 +129,8 @@ struct TurnAdvice {
     let limitation: String?
     let status: String
     var raised = false
+    var example: String?
+    var prepared = false
 }
 
 @MainActor
@@ -146,6 +150,10 @@ final class ReviewRun: ObservableObject {
     @Published var draft: String?
     private var draftIsCurrent: (() -> Bool)?
     private var task: Task<Void,Never>?
+    private var reuseAllowed: (@MainActor () -> Bool)?
+    private var preparedFrom: UUID?
+    @Published private(set) var example: String?
+    @Published private(set) var prepared = false
     @Published private(set) var history: [UUID:TurnAdvice] = [:]
     @Published private(set) var turnID: UUID?
     @Published private(set) var limitation: String?
@@ -175,7 +183,23 @@ final class ReviewRun: ObservableObject {
         guard id == turnID else { return history[id] }
         let status = busy ? "Reviewing…" : quiet ? "No pushback needed" : error
         return TurnAdvice(line:spokenLine,reason:recommendation,evidence:evidence,limitation:limitation,
-                          status:status)
+                          status:status,example:example,prepared:prepared)
+    }
+
+    func explain(from previous: UUID, for turn: UUID) -> Bool {
+        guard preparedFrom == previous, reuseAllowed?() == true,
+              let prior = advice(for:previous), let text = prior.example else { return false }
+        cancel()
+        history[previous]?.example = nil
+        turnID = turn
+        line = text
+        answer = prior.reason
+        passages = prior.evidence
+        limitation = prior.limitation
+        prepared = true
+        Logger(subsystem:"local.counterexample.meetings",category:"review")
+            .info("live explanation prepared locally, requests=0")
+        return true
     }
 
     var onWithdraw: (() -> Void)?
@@ -200,6 +224,12 @@ final class ReviewRun: ObservableObject {
             result.raised = raised
             history[id] = result
         }
+        if !raised {
+            reuseAllowed = nil
+            preparedFrom = nil
+        }
+        example = nil
+        prepared = false
         turnID = nil
         passages = []
         limitation = nil
@@ -345,7 +375,7 @@ final class ReviewRun: ObservableObject {
                 if let query = try ReviewSearch.query(result) {
                     guard !final, provider != .apple, mode != .off, preview.hasPrefix(offer),
                           !material.documents.isEmpty else { throw ModelReview.Failure.searchUnavailable }
-                    let matches = try await ReviewSearch.find(query,in:material.documents)
+                    let matches = try await ReviewSearch.find(query,in:material.documents,subject:live ? material.subject : nil)
                     try check()
                     for line in matches.split(separator:"\n") {
                         if let label = line.prefixMatch(of:#/\[[^\]\n]{1,96}:\d+\]/#) { citations.insert(String(label.0)) }
@@ -384,6 +414,11 @@ final class ReviewRun: ObservableObject {
                             material.heardQuestion?.caseInsensitiveCompare(line) == .orderedSame
                         } ?? false
                         line = repeated ? nil : advice.line
+                        if !repeated, let extra = advice.example, !workTimedOut, !canRetryWork {
+                            example = extra
+                            preparedFrom = material.turnID
+                            reuseAllowed = material.reuseAllowed
+                        }
                         result = repeated ? "" : advice.answer
                         quiet = result.isEmpty
                         Logger(subsystem:"local.counterexample.meetings",category:"review")
@@ -500,6 +535,23 @@ struct AssessmentText: View {
     }
 }
 
+struct PreparedExample: View {
+    let text: String
+    let copy: (String) -> Void
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment:.leading,spacing:6) {
+                Text(verbatim:text).font(.readingBody).lineSpacing(2)
+                    .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                Button("Copy example") { copy(text) }.buttonStyle(.borderless).controlSize(.small)
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,5)
+        } label: {
+            Label("If they ask why",systemImage:"text.bubble").font(.callout.weight(.medium))
+        }
+    }
+}
+
 struct AdvisorStatus: View {
     @ObservedObject var run: ReviewRun
     @ObservedObject var settings: ReviewSettings
@@ -511,7 +563,7 @@ struct AdvisorStatus: View {
             VStack(alignment:.leading,spacing:9) {
                 HStack(spacing:12) {
                     if run.busy { ProgressView().controlSize(.small) }
-                    Text(run.lookingUpWork ? "Checking repository history…" :
+                    Text(run.prepared ? "Prepared with the previous reply · No new request" : run.lookingUpWork ? "Checking repository history…" :
                          settings.provider.rawValue + (run.busy ? " is reviewing…" : " · " + settings.modelLabel))
                         .lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary)
                         .help(settings.provider.rawValue + " · " + settings.modelLabel)

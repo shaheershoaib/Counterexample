@@ -29,6 +29,125 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(run.busy)
     }
 
+    private let paired = "SAY: A single order status can hide a partial delivery.\nThe order has only one status [R2].\nWHY: If the first box marks the order delivered, the second box could stop showing as outstanding."
+
+    func testPreparedExplanationIsImmediateAndBoundToOneTurn() async throws {
+        for speaker in [Speaker.typed,.others] {
+            for mark in [true,false] {
+                let desk = desk(), run = desk.models.live
+                desk.manual = speaker == .typed
+                desk.models.liveEnabled = true
+                var calls = 0, lookups = 0
+                desk.inspectWork = { _,_,_,_ in
+                    lookups += 1
+                    return [("Order","Sample shipments"),("Schema","One order status")]
+                }
+                run.perform = { [paired] _,_,_,_ in calls += 1; return calls == 1 ? paired : "PASS" }
+                desk.hear("The order can always use a single delivery status.",speaker:speaker)
+                try await settle(run)
+                let first = try XCTUnwrap(run.turnID)
+                if mark { desk.asked() }
+                let start = ContinuousClock.now
+                desk.hear("Why?",speaker:speaker)
+                let elapsed = start.duration(to:.now)
+                XCTAssertFalse(run.busy)
+                XCTAssertTrue(run.spokenLine?.contains("second box") == true)
+                XCTAssertLessThan(elapsed,.milliseconds(100))
+                XCTAssertTrue(run.requests.isEmpty)
+                XCTAssertEqual(run.evidence.count,2)
+                XCTAssertTrue(run.recommendation.contains("[R2]"))
+                XCTAssertEqual(run.history[first]?.raised,mark)
+                XCTAssertEqual(run.turnID,desk.meeting.turns.last?.id)
+                XCTAssertEqual(calls,1)
+                XCTAssertEqual(lookups,1)
+                XCTAssertFalse(desk.meeting.history.joined().contains("second box"))
+                print("Prepared why",speaker,mark,elapsed)
+                desk.hear("Why?",speaker:speaker)
+                try await settle(run)
+                XCTAssertEqual(calls,2)
+                XCTAssertTrue(run.quiet)
+            }
+        }
+    }
+
+    func testReindexAndRetryApplyTheSameLiveSubject() async throws {
+        for text in ["Did Casey actually make UI edits?", "Casey's UI edits look easy.", "Casey says the UI changes are quick.", "Casey asks about UI edits."] {
+            let desk = Desk(), run = desk.models.live
+            desk.retaining = false
+            desk.manual = true
+            desk.holdContext = true
+            desk.models.liveEnabled = true
+            var requests = [String]()
+            run.perform = { _,_,_,prompt in requests.append(prompt); return "PASS" }
+            desk.hear(text)
+            try await settle(run)
+            desk.manualSources = [("Notes","Casey sent a PDF.\nTaylor says the PDF is ready.\nTaylor asks for a PDF.\nCasey updated the UI in the guest list.")]
+            desk.rebuild()
+            for _ in 0..<100 where desk.indexing { try await Task.sleep(for:.milliseconds(10)) }
+            desk.reviewLastTurn()
+            try await settle(run)
+            let prompt = try XCTUnwrap(requests.last)
+            XCTAssertFalse(prompt.contains("PDF"),text)
+            XCTAssertTrue(prompt.contains("guest list"),text)
+            XCTAssertEqual(run.evidence.count,1,text)
+        }
+    }
+
+    func testPreparedExplanationInvalidation() async throws {
+        for change in ["disable","revision","correction","switch","topic","intervening","dismiss","provider","model","project"] {
+            let desk = desk(), run = desk.models.live
+            desk.manual = true
+            desk.models.liveEnabled = true
+            var calls = 0
+            run.perform = { [paired] _,_,_,_ in calls += 1; return calls == 1 ? paired : "PASS" }
+            desk.hear("The order can always use one delivery status.")
+            try await settle(run)
+            var next = "Why?"
+            switch change {
+            case "disable": desk.models.liveEnabled = false; desk.models.liveEnabled = true
+            case "revision": desk.rebuild()
+            case "correction": next = "We actually split the shipments. Someone asked why?"
+            case "switch": desk.clearSources()
+            case "topic": next = "New topic, why?"
+            case "intervening": desk.hear("Okay.")
+            case "dismiss": desk.meeting.dismiss(); desk.refresh()
+            case "provider": desk.models.provider = .apple; desk.models.liveEnabled = true
+            case "model": desk.models.model = "alternate"; desk.models.liveEnabled = true
+            case "project": desk.project = "new-team"
+            default: break
+            }
+            desk.hear(next)
+            try await settle(run)
+            XCTAssertEqual(calls,2,change)
+            XCTAssertNil(run.spokenLine,change)
+        }
+    }
+
+    func testLiveDoesNotUseAnUnrelatedArtifactAsProof() async throws {
+        for speaker in [Speaker.typed,.others] {
+            for relevant in [true,false] {
+                let desk = Desk(), run = desk.models.live
+                desk.retaining = false
+                desk.manual = speaker == .typed
+                desk.models.liveEnabled = true
+                var coach = Coach()
+                for file in ["the PDF export","a product tour","the release calendar","a slide deck"] {
+                    coach.add("Casey made edits to " + file + " for Acorn.",source:"Notes")
+                }
+                if relevant { coach.add("Casey edited the UI for choosing a slot.",source:"Changes") }
+                desk.meeting.coach = coach
+                var seen = ""
+                run.perform = { _,_,_,prompt in seen = prompt; return "PASS" }
+                desk.hear("Did Casey actually make UI edits for Acorn?",speaker:speaker)
+                try await settle(run)
+                XCTAssertFalse(seen.contains("export") || seen.contains("tour") || seen.contains("deck"))
+                XCTAssertEqual(seen.contains("[A] Changes"),relevant)
+                XCTAssertEqual(run.evidence.count,relevant ? 1 : 0)
+                XCTAssertFalse(seen.contains("[B]"))
+            }
+        }
+    }
+
     func testLocalLiveCitationsWhenWorkIsAvailable() async throws {
         let desk = desk(), run = desk.models.live
         desk.models.provider = .apple

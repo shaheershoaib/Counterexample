@@ -13,7 +13,7 @@ public struct Cue: Identifiable {
     public let id = UUID()
     public let kind: String
     public let question: String
-    public let hits: [Passage]
+    public internal(set) var hits: [Passage]
     public let trigger: String
 
     public var rationale: String? {
@@ -47,13 +47,13 @@ public struct Coach {
     private var frequency: [String: Int] = [:]
     private static let common = Set("the and about you your have that there this those what how can for was are why our not one all any may these like same some sure comes from they does which would will their should did just could right wrong into using use look looks has with when were every most more been where over already myself actually than then really think data each only".split(separator: " ").map(String.init))
 
-    static func tokens(_ text: String) -> Set<String> {
+    static func tokens(_ text: String, short: Bool = false) -> Set<String> {
         let words = text.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
             .lowercased().split { !$0.isLetter && !$0.isNumber }
         var result = Set<String>()
         for word in words {
             let s = String(word)
-            guard (s.count > 2 || Int(s) != nil) && !common.contains(s) else { continue }
+            guard (s.count > 2 || (short && s.count == 2) || Int(s) != nil) && !common.contains(s) else { continue }
             if s.count > 4 && s.hasSuffix("s") && !s.hasSuffix("ss") {
                 result.insert(String(s.dropLast()))
             } else { result.insert(s) }
@@ -64,7 +64,7 @@ public struct Coach {
     public mutating func add(_ text: String, source: String) {
         for (i, raw) in text.components(separatedBy: "\n").enumerated() {
             let line = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(640))
-            let keys = Self.tokens(line)
+            let keys = Self.tokens(line,short:true)
             guard !keys.isEmpty else { continue }
             items.append(Passage(source: source, line: i + 1, text: line))
             terms.append(keys)
@@ -75,7 +75,7 @@ public struct Coach {
     public mutating func addTranscript(_ record: Conversation) {
         let day = record.started.formatted(date:.abbreviated,time:.omitted)
         for (index,turn) in record.turns.enumerated().suffix(150) where turn.speaker != .replay {
-            let words = Self.tokens(turn.text)
+            let words = Self.tokens(turn.text,short:true)
             guard !words.isEmpty else { continue }
             let source = "\(day) · \(record.title) · \(turn.label(record.names))"
             items.append(Passage(source:source,line:index+1,text:String(turn.text.prefix(640)),meetingID:record.id,turnID:turn.id))
@@ -84,12 +84,39 @@ public struct Coach {
         }
     }
 
-    func rank(_ text: String, prior: [String], prototype: Bool = false) -> [Passage] {
-        let keys = Self.tokens(text)
+    // Names and generic activity help locate work but cannot establish what changed.
+    private static let incidental = Set("""
+    an as at be by do he if in is it me my no of on or so to up us we go am oh
+    said say says ask asks asked reported told made make making worked work working done time took hour day
+    edit edited change changed update updated reply project team app system quick easy
+    """.split(whereSeparator:\.isWhitespace).map(String.init))
+
+    public static func liveSubject(_ text: String, projects: [String]) -> Set<String> {
+        let cleaned = text.replacing(#/(?i)\b\p{L}+['’]s\b/#,with:" ")
+        let names = cleaned.matches(of:#/(?i)\b(?:did|does|has|can|by|from)\s+(\p{L}{3,})\s+(?:actually |really )?(?:make|edit|change|update|do|finish|work|build|implement)\b|\b(\p{L}{3,})\s+(?:says|said|asks|asked|made|did|updated|edited|reported|worked|changed)\b/#)
+        let people = names.compactMap { $0.1 ?? $0.2 }.joined(separator:" ")
+        let properNames = text.matches(of:#/\b(?:for|on|at|in|from|by)\s+(\p{Lu}\p{Ll}[\p{L}-]*)\b/#).map { $0.1 }.joined(separator:" ")
+        let identifiers = MeetingContext.identifiers(in:text,projects:projects)
+        return tokens(cleaned,short:true).subtracting(incidental).subtracting(tokens(people + " " + properNames))
+            .subtracting(identifiers).filter { $0.contains(where:\.isLetter) }
+    }
+
+    static func supports(_ passage: Passage, subject: Set<String>) -> Bool {
+        let visible = String(passage.text.prefix(max(0,197 - passage.source.count)))
+        return supports(visible,subject:subject)
+    }
+
+    public static func supports(_ text: String, subject: Set<String>) -> Bool {
+        !tokens(text,short:true).isDisjoint(with:subject)
+    }
+
+    func rank(_ text: String, prior: [String], prototype: Bool = false, subject: Set<String>? = nil) -> [Passage] {
+        let keys = subject ?? Self.tokens(text)
         let context = Self.tokens(prior.suffix(2).joined(separator: " ")).subtracting(keys)
         var scores: [(index: Int, score: Double)] = []
         for (i, set) in terms.enumerated() {
             let direct = keys.intersection(set)
+            if subject != nil && direct.isEmpty { continue }
             let background = context.intersection(set)
             let sample = prototype && !set.isDisjoint(with:["fixture","mock","mocked","sample"]) &&
                 !set.isDisjoint(with:["form","screen","demo","prototype","edit","ui","mockup"])
@@ -104,6 +131,7 @@ public struct Coach {
         var result: [Passage] = []
         for pair in scores {
             let hit = items[pair.index]
+            if let subject, !Self.supports(hit,subject:subject) { continue }
             if !result.contains(where: { $0.text == hit.text }) { result.append(hit) }
             if result.count == 3 { break }
         }

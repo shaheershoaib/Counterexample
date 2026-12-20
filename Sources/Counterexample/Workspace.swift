@@ -382,7 +382,7 @@ private struct Focus: View {
                 if let line = run.spokenLine {
                     let ask = run.question != nil
                     VStack(alignment:.leading,spacing:6) {
-                        Label(ask ? "Ask this" : "Say this",systemImage:"bubble.left")
+                        Label(run.prepared ? "Say why" : ask ? "Ask this" : "Say this",systemImage:"bubble.left")
                             .font(.callout.weight(.semibold)).foregroundStyle(ink)
                         Text(verbatim:line).font(.questionTitle).lineSpacing(2)
                             .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
@@ -397,6 +397,9 @@ private struct Focus: View {
                 }
                 Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
                     .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                if let example = run.example {
+                    PreparedExample(text:example,copy:desk.copy).id(run.turnID)
+                }
                 if run.spokenLine == nil {
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
                 }
