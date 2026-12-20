@@ -164,19 +164,25 @@ final class Investigation: ObservableObject {
                 return
             }
             var sources = check.material
-            if settings.provider == .apple {
-                advisor.start(settings,preview:check.reviewPreview,material:sources)
-                return
-            }
-            if check.report == nil, check.preference != "-", check.scope?.hasPrefix("custom:") != true,
+            if check.report == nil, !WorkEvidence.external(check.text), check.preference != "-", check.scope?.hasPrefix("custom:") != true,
                check.scope == nil ? check.preference.isEmpty : check.currentScope(desk) {
                 sources.work = desk.workLookup(check.text,project:check.scope.map(Self.name))
             }
-            advisor.advise(settings,preview:check.reviewPreview,material:sources)
+            if settings.provider == .apple {
+                advisor.start(settings,preview:check.reviewPreview,material:sources)
+            } else {
+                advisor.advise(settings,preview:check.reviewPreview,material:sources)
+            }
         }
         let selection = Selection.read(allowed:true,secure:false) { input }
         guard let value = selection.text else { notice = selection.notice ?? ""; return }
         text = value
+        if WorkEvidence.external(value) {
+            show(Coach().suggest(value,force:true))
+            status = "External work. Reviewing the statement without project sources."
+            advise(self)
+            return
+        }
         scope = preference.isEmpty ? automatic(value,desk:desk) : desk.availableScopes.contains(preference) ? preference : nil
         if preference.isEmpty || (scope != nil && scope?.hasPrefix("custom:") == false && currentScope(desk)) {
             let manual = preference.isEmpty ? nil : scope.map(Self.name)

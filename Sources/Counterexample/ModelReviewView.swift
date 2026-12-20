@@ -15,6 +15,7 @@ final class ReviewSettings: ObservableObject {
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
+        automaticProviders = Set(defaults?.stringArray(forKey:"automaticLiveProviders") ?? [])
         let mode = defaults?.string(forKey:"reviewSearchMode").flatMap(ReviewSearch.Mode.init(rawValue:)) ?? .automatic
         search = mode
         provider = defaults?.string(forKey:"reviewProvider").flatMap(ModelReview.Provider.init(rawValue:)) ?? .codex
@@ -27,6 +28,16 @@ final class ReviewSettings: ObservableObject {
             revoke()
         }
     }
+    @Published private var automaticProviders: Set<String>
+    var automaticLive: Bool {
+        get { automaticProviders.contains(provider.rawValue) }
+        set {
+            if newValue { automaticProviders.insert(provider.rawValue) }
+            else { automaticProviders.remove(provider.rawValue); liveEnabled = false }
+            defaults?.set(automaticProviders.sorted(),forKey:"automaticLiveProviders")
+        }
+    }
+
     let live = ReviewRun(coaching:true)
     let checkRun = ReviewRun()
     @Published var liveEnabled = false { didSet { if !liveEnabled { live.withdraw() } } }
@@ -133,9 +144,12 @@ final class ReviewRun: ObservableObject {
                           status:status)
     }
 
+    var onWithdraw: (() -> Void)?
+
     func withdraw() {
         cancel()
         history = [:]
+        onWithdraw?()
     }
 
     func prune(to turns: [Turn]) {
@@ -257,7 +271,7 @@ final class ReviewRun: ObservableObject {
                 if automatic && !(live && material.work != nil) { try await Task.sleep(for:.milliseconds(200)) }
                 try check()
                 var preview = preview
-                if automatic, let work = material.work {
+                if let work = material.work, automatic || provider == .apple {
                     let snapshot = live ? await liveWork(work) : await work()
                     try check()
                     lookingUpWork = false
@@ -270,6 +284,9 @@ final class ReviewRun: ObservableObject {
                               preview.count + line.count <= 6480 else { continue }
                         sources.append(line)
                         preview += "\n" + line
+                    }
+                    if let limitation, preview.count + limitation.count < 6450 {
+                        preview += "\nSearch coverage: " + limitation
                     }
                     if sources.isEmpty {
                         limitation = limitation ?? "No matching repository evidence was available."
@@ -359,7 +376,7 @@ struct AdvisorSettings: View {
             }.pickerStyle(.menu)
             if settings.provider == .apple {
                 Label(OnDevice.ready ? "Apple Intelligence is available" : "Apple Intelligence is unavailable",systemImage:"laptopcomputer")
-                Text("Investigate uses Apple Intelligence on this Mac. Meeting replies are also reviewed locally.")
+                Text("Apple Intelligence reviews claims and meeting replies on this Mac.")
                 Text("Choose Codex to use your existing sign-in, or OpenAI or Claude for an API key.").foregroundStyle(.secondary)
             } else {
                 Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:10) {
@@ -405,13 +422,20 @@ struct AdvisorSettings: View {
                 if settings.search == .preview {
                     Text("Check opens an editable preview. Review each request before sending it to the selected provider.")
                 } else {
-                    Toggle("New claims and replies in this meeting",isOn:$settings.liveEnabled)
-                        .disabled(!settings.canAdvise || desk.idle || desk.example || desk.replaying || desk.ended)
+                    if !desk.idle && !desk.example && !desk.replaying && !desk.ended {
+                        Toggle("New claims and replies in this meeting",isOn:$settings.liveEnabled)
+                            .disabled(!settings.canAdvise)
+                    }
                     Text("Check uses the selected model when you click Investigate. Live shares new claims, recent context and related excerpts when enabled. " + (settings.search == .automatic ? "One read-only search can send additional matching lines in a second request." : "No follow-up searches."))
                         .font(.callout).foregroundStyle(.secondary)
-                    if desk.idle { Text("Start a meeting to enable Live advice.").font(.callout) }
                 }
             }
+            Divider()
+            Toggle("Use " + settings.provider.rawValue + " automatically in new meetings",isOn:$settings.automaticLive)
+                .disabled(!settings.canAdvise && !settings.automaticLive)
+            Text(settings.provider == .apple ? "Reviews typed and spoken turns on this Mac when you start a meeting." :
+                 "When you start typing or listening, recent turns and matching evidence can go to " + settings.provider.rawValue + " without another prompt. Preview first prevents automatic sharing.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.fixedSize(horizontal:false,vertical:true).padding(24).frame(width:508)
     }
 }

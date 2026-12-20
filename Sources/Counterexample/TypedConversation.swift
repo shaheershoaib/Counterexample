@@ -10,9 +10,16 @@ struct MeetingAI: View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
                 if settings.canAdvise {
-                    Toggle("Use " + settings.provider.rawValue + " for this meeting",isOn:$settings.liveEnabled)
-                        .toggleStyle(.switch).controlSize(.small)
-                    Spacer()
+                    if settings.automaticLive && settings.liveEnabled {
+                        Label(settings.provider.rawValue + " is on",systemImage:"sparkles")
+                        Spacer()
+                        Button("Pause AI") { settings.liveEnabled = false }
+                            .help("Stop reviewing this meeting and clear temporary responses")
+                    } else {
+                        Toggle("Use " + settings.provider.rawValue + " for this meeting",isOn:$settings.liveEnabled)
+                            .toggleStyle(.switch).controlSize(.small)
+                        Spacer()
+                    }
                     if let last = desk.meeting.turns.last, !run.busy,
                        run.advice(for:last.id) == nil || !run.error.isEmpty {
                         Button(run.error.isEmpty ? "Review latest" : "Retry") { desk.reviewLastTurn() }

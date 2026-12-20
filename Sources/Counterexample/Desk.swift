@@ -20,10 +20,13 @@ final class Desk: ObservableObject {
         self.defaults = defaults
         models = ReviewSettings(defaults:defaults)
         workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
+        models.live.onWithdraw = { [weak self] in
+            if self?.meeting.exchange != nil { self?.meeting.dismiss() }
+        }
     }
 
     func workLookup(_ claim: String, project: String?, live: Bool = false) -> (() async -> WorkEvidence.Snapshot)? {
-        guard let root = workRoot else { return nil }
+        guard !WorkEvidence.external(claim), let root = workRoot else { return nil }
         func lookup(_ scope: String?, _ repos: [String]) -> () async -> WorkEvidence.Snapshot {
             { [inspectWork] in
                 if let inspectWork { return WorkEvidence.Snapshot(await inspectWork(root,claim,scope,repos)) }
@@ -65,16 +68,28 @@ final class Desk: ObservableObject {
         }
     }
 
-    var livePreview: String { meetingPreview(automatic:false) }
+    var livePreview: String {
+        if models.previewsCheck && meeting.cueTurn?.id != meeting.turns.last?.id { return "" }
+        return meetingPreview(automatic:false)
+    }
+
+    private var workClaim: String {
+        guard let exchange = meeting.exchange else { return meeting.cue?.trigger ?? "" }
+        return ([exchange.claim] + exchange.context.filter { $0.hasPrefix("Reply: ") }).joined(separator:"\n")
+    }
+
+    private var reviewHits: [Passage] {
+        WorkEvidence.external(workClaim) ? [] : meeting.cue?.hits ?? []
+    }
 
     private func meetingPreview(automatic: Bool) -> String {
         if let exchange = meeting.exchange {
-            let hits = meeting.cue?.hits.map { $0.source + " · " + $0.text } ?? []
+            let hits = reviewHits.map { $0.source + " · " + $0.text }
             return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context,live:automatic)
         }
         guard let cue = meeting.cue else { return "" }
         let context = meeting.context.map { "Earlier in this meeting: " + $0 }
-        let sources = cue.hits.map { $0.source + " · " + $0.text }
+        let sources = reviewHits.map { $0.source + " · " + $0.text }
         return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context,live:automatic)
     }
     private var advising: Bool {
@@ -83,10 +98,9 @@ final class Desk: ObservableObject {
 
     private var currentAdvice: ReviewMaterial {
         let turn = meeting.cueTurn?.id, scope = current.project, token = session
-        let context = ([meeting.exchange?.claim ?? meeting.cue?.trigger ?? ""] +
-            (meeting.exchange?.context ?? meeting.context)).joined(separator:"\n")
+        let context = workClaim, outside = WorkEvidence.external(context)
         let off = (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
-        return ReviewMaterial(documents:manualSources + foundSources,evidenceCount:meeting.cue?.hits.count ?? 0,
+        return ReviewMaterial(documents:outside ? [] : manualSources + foundSources,evidenceCount:reviewHits.count,
                               work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
                               passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }
@@ -96,17 +110,18 @@ final class Desk: ObservableObject {
     }
 
     var livePassages: [String] {
-        zip(ModelReview.labels,meeting.cue?.hits ?? []).map { code,hit in
+        zip(ModelReview.labels,reviewHits).map { code,hit in
             "[\(code)] " + (hit.source + " · " + hit.text).prefix(200)
         }
     }
 
     var liveMaterial: ReviewMaterial {
         let id = meeting.cue?.id, thread = meeting.exchange?.id, version = revision, scope = current.project
-        let files = example || replaying ? [] : manualSources + foundSources
+        let latest = meeting.turns.last?.id
+        let files = example || replaying || WorkEvidence.external(workClaim) ? [] : manualSources + foundSources
         return ReviewMaterial(documents:files,valid:{ [weak self] in
             guard let self else { return false }
-            return self.revision == version && self.meeting.exchange?.id == thread &&
+            return self.meeting.turns.last?.id == latest && self.revision == version && self.meeting.exchange?.id == thread &&
                 self.meeting.cue?.id == id && self.current.project == scope
         })
     }
@@ -126,7 +141,15 @@ final class Desk: ObservableObject {
         }
     }
     @Published var surface = Surface.live
-    @Published var manual = false
+    @Published var manual = false {
+        didSet { if manual && !oldValue { prepareMeetingAI() } }
+    }
+    private var preparedAI = false
+    private func prepareMeetingAI() {
+        guard !preparedAI, !ended, !example, !replaying else { return }
+        preparedAI = true
+        if models.automaticLive && models.canAdvise { models.liveEnabled = true }
+    }
     var idle: Bool { canReplay && !manual && manualSources.isEmpty && !holdContext }
     var canReplay: Bool {
         draft.isEmpty && !ended && client == nil && appointment == nil && choices.isEmpty &&
@@ -228,6 +251,7 @@ final class Desk: ObservableObject {
         audio.stop()
         current = Conversation()
         manual = false
+        preparedAI = false
         nextVoice = 1
         recallEnabled = false
         retaining = true
@@ -291,7 +315,7 @@ final class Desk: ObservableObject {
             current.turns.append(turn)
             current.updated = Date()
         }
-        inferProject(from:text)
+        if !WorkEvidence.external(text) { inferProject(from:text) }
         if meeting.cue?.id != old || meeting.exchange?.id != exchange { refresh(newTurn:true) }
         checkpoint()
     }
@@ -400,6 +424,7 @@ final class Desk: ObservableObject {
     }
 
     func routeAudio(_ selected: AudioSource) {
+        prepareMeetingAI()
         var mapping: [Int:Int] = [:]
         audio.onTurn = { [weak self] source,text,slot in
             guard let self else { return }

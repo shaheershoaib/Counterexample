@@ -4,6 +4,10 @@ import OSLog
 
 /// Local tracking refs are snapshots. Neither timestamps nor workflow definitions prove delivery.
 public enum WorkEvidence {
+    public static func external(_ text: String) -> Bool {
+        text.contains(#/(?i)\b(?:(?:on|at|from)\s+(?:their|his|her|my|the (?:client|customer)(?:'|’)s)\s+(?:own )?(?:end|side)|(?:their|his|her|my own|the (?:client|customer)(?:'|’)s)\s+(?:own |internal |separate )?(?:system|app|application|environment|repository|repo|codebase|platform|project|tool|website|stack)|outside (?:of )?our (?:system|project|repo|codebase))\b/#)
+    }
+
     private struct Change {
         let name: String
         let author: String
@@ -26,6 +30,7 @@ public enum WorkEvidence {
     }
 
     public static func snapshot(root: URL, claim: String, project: String?, repositories: [String], live: Bool) async -> Snapshot {
+        guard !external(claim) else { return Snapshot([],limitation:"The work was described as external.") }
         let worker = Task.detached(priority:.userInitiated) {
             let start = DispatchTime.now()
             // macOS may wait for the user to allow folder access on the first listing.
@@ -52,9 +57,10 @@ public enum WorkEvidence {
         mutating func evidence(_ input: String, project: String?, catalog: [String], folders: [String]) -> [(String,String)] {
             guard active, root.isFileURL else { return [] }
             let words = Set(input.lowercased().split { !$0.isLetter }.map(String.init))
-            // This extractor establishes UI changes only. An author's name alone is not evidence.
-            guard !words.isDisjoint(with:["ui","ux","frontend","interface","prototype","mockup","layout","screen","screens","design","css"]) ||
-                    input.localizedCaseInsensitiveContains("front end") || input.localizedCaseInsensitiveContains("front-end") else { return [] }
+            let uiWork = !words.isDisjoint(with:["ui","ux","frontend","interface","prototype","mockup","layout","screen","screens","design","css"]) ||
+                    input.localizedCaseInsensitiveContains("front end") || input.localizedCaseInsensitiveContains("front-end")
+            let features = featureTerms(input)
+            guard uiWork || (2...64).contains(features.count) else { return [] }
             // The remote catalog can be missing or partial. A named local family still limits author matches.
             let families = MeetingContext.identifiers(in:input,projects:folders)
             guard project != nil || families.count <= 1 else {
@@ -83,7 +89,7 @@ public enum WorkEvidence {
             let candidates = names.filter { name in project.map { $0.lowercased() == name.lowercased() } ?? true }
             limitation = "Repository history was unavailable. No work was attributed."
             var changes: [Change] = []
-            for name in candidates {
+            for name in candidates where uiWork {
                 guard let log = git(name,["log","--no-merges","-512","--no-show-signature","--no-notes","--no-decorate",
                     "--no-color","--format=%H%x09%as%x09%an","refs/remotes/origin/HEAD","--"]) else { return [] }
                 var matches = 0
@@ -110,8 +116,11 @@ public enum WorkEvidence {
                     }
                 }
             }
+            if changes.isEmpty && (2...64).contains(features.count) {
+                return matchingChange(in:candidates,features:features)
+            }
             guard active, let first = changes.first else {
-                limitation = "No matching UI change in the recent Git history checked."
+                limitation = "No matching change in the recent Git history checked."
                 return []
             }
             guard changes.allSatisfy({ $0.name == first.name && $0.author == first.author }) else {
@@ -126,6 +135,63 @@ public enum WorkEvidence {
                 result.append(("Git \(change.name) @ \(change.sha.prefix(8))",
                                "\(change.date) author match \(matched) changed UI files including \(paths). Sample only. Effort unknown."))
             }
+            return result + architecture(first,names:names)
+        }
+
+        // Rank paths locally. Never turn a similar feature into an author or a meeting link.
+        private func featureTerms(_ text: String) -> Set<String> {
+            let common: Set<String> = [
+                "update","change","changed","added","adding","should","could","would","there","their","about","using",
+                "making","screen","frontend","backend","service","application","project","system","version","environment",
+                "button","field","workflow","permission","customer","model","standard","component","logic","detail",
+                "config","controller","helper","public","server","request","response","handler","create","design",
+                "existing","admin","display","table","route","production","feature","manage","really","simple","after",
+                "before","working","implement","support","index","state","widget","style","shared","module","interface"
+            ]
+            let split = text.replacingOccurrences(of:"([a-z])([A-Z])",with:"$1 $2",options:.regularExpression)
+            return Set(terms(split).map { $0.hasSuffix("s") && !$0.hasSuffix("ss") ? String($0.dropLast()) : $0 })
+                .filter { $0.count >= 5 && !common.contains($0) }
+        }
+
+        private mutating func matchingChange(in names: [String], features: Set<String>) -> [(String,String)] {
+            var matches: [(Change,Set<String>)] = []
+            for name in names {
+                guard let history = git(name,["log","-64","--no-merges","--no-show-signature","--no-notes","--no-decorate",
+                    "--no-color","--no-renames","--no-ext-diff","--no-textconv","--name-only","--diff-filter=AM",
+                    "--format=%x00%H","refs/remotes/origin/HEAD","--"]) else { return [] }
+                for entry in history.split(separator:"\0") {
+                    let lines = entry.split(separator:"\n")
+                    guard let sha = lines.first, sha.wholeMatch(of:#/[a-f0-9]{40}/#) != nil else { return [] }
+                    for item in lines.dropFirst() {
+                        guard active else { return [] }
+                        let path = String(item)
+                        guard path.utf8.count <= 170 else { continue }
+                        let lower = path.lowercased()
+                        guard features.lazy.filter({ lower.contains($0) }).prefix(2).count == 2,
+                              safePath(path), !lower.hasPrefix("vendor/"), !lower.contains("node_modules/"),
+                              lower.contains(#/\.(?:tsx?|jsx?|vue|svelte|css|html|swift|py|go|rb|php|java|kt|cs|dart|rs)$/#) else { continue }
+                        let overlap = featureTerms(path).intersection(features)
+                        guard overlap.count >= 2, overlap.count >= (matches.first?.1.count ?? 0) else { continue }
+                        if overlap.count > (matches.first?.1.count ?? 0) { matches = [] }
+                        if matches.last?.0.name != name {
+                            matches.append((Change(name:name,author:"",date:"",sha:String(sha),files:[path]),overlap))
+                        }
+                    }
+                }
+            }
+            guard active, matches.count == 1, let (hit,terms) = matches.first else {
+                limitation = matches.isEmpty ? "No distinctive change found in recent Git history." :
+                    "Several repositories contain similar changes. Choose a project to narrow the search."
+                return []
+            }
+            limitation = nil
+            let reason = "Possible project match for " + terms.sorted().joined(separator:", ") + ". Changed " +
+                hit.files[0] + ". Speaker, exact change and delivery unverified."
+            return [("Git \(hit.name) @ \(hit.sha.prefix(8))",reason)] + architecture(hit,names:[hit.name])
+        }
+
+        func architecture(_ first: Change, names: [String]) -> [(String,String)] {
+            var result: [(String,String)] = []
             guard let files = tree(first.name,first.sha) else { return result }
             let source = "\(first.name) @ \(first.sha.prefix(8))"
             if let api = apiEvidence(first,tree:files) { result.append(("API \(source)",api)) }

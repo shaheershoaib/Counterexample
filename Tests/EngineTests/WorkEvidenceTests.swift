@@ -153,6 +153,32 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertTrue(ambiguous.isEmpty)
     }
 
+    func testFindsDistinctiveFeatureWithoutAttributingItToSpeaker() async throws {
+        try fixture(repos[2],files:["server/bookings/refundApproval.py":"internal details","config/secretRefundApproval.py":""])
+        try fixture(repos[3],files:["bookings/reservation.py":""])
+        let text = "I changed the booking refund approval logic, so the rollout should be fast."
+        func inspect(_ value: String) async -> WorkEvidence.Snapshot {
+            await WorkEvidence.snapshot(root:root,claim:value,project:nil,repositories:repos,live:true)
+        }
+        let match = await inspect(text)
+        let record = try XCTUnwrap(match.records.first)
+        XCTAssertTrue(record.0.contains("orchid-api @ "))
+        XCTAssertTrue(record.1.contains("server/bookings/refundApproval.py"))
+        XCTAssertTrue(record.1.contains("unverified"))
+        XCTAssertFalse(record.1.contains("Sam"))
+        XCTAssertFalse(record.1.contains("internal details"))
+        for outside in ["This was on their end. ", "The customer built this in their own app. ", "I did this on my own system. "] {
+            let external = await inspect(outside + text)
+            XCTAssertTrue(external.records.isEmpty)
+        }
+        let weak = await inspect("I changed the booking screen.")
+        XCTAssertTrue(weak.records.isEmpty)
+        try fixture(repos[0],files:["bookings/refund_approval.ts":""])
+        let tied = await inspect(text)
+        XCTAssertTrue(tied.records.isEmpty)
+        XCTAssertNotNil(tied.limitation)
+    }
+
     func testLocalWorkWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_CONNECTIONS"] == "1", let path = env["CHECK_WORK_ROOT"], let claim = env["CHECK_WORK_CLAIM"],

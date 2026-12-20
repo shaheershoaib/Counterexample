@@ -703,6 +703,170 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testWithdrawDoesNotReuseHiddenAdvice() async throws {
+        for action in ["clear","disable","change provider"] {
+            let desk = desk(), run = desk.models.live
+            desk.holdContext = true
+            let point = "The schedule currently reads the hidden Marigold service."
+            var prompts: [String] = []
+            run.perform = { _,_,_,prompt in
+                prompts.append(prompt)
+                return prompts.count == 1 ? "SAY: " + point + "\nThe prototype uses sample data." : "PASS"
+            }
+            desk.models.liveEnabled = true
+            desk.hear(claim)
+            try await settle(run)
+            XCTAssertEqual(desk.wording,point)
+            desk.asked()
+            switch action {
+                case "clear": desk.clearSources()
+                case "disable": desk.models.liveEnabled = false
+                default: desk.models.provider = .apple
+            }
+            XCTAssertTrue(run.history.isEmpty)
+            XCTAssertTrue(run.requests.isEmpty)
+            XCTAssertFalse(desk.livePreview.contains(point),action)
+            desk.models.liveEnabled = true
+            desk.hear("We already have a service to save edits.")
+            try await settle(run)
+            XCTAssertEqual(prompts.count,2)
+            XCTAssertFalse(try XCTUnwrap(prompts.last).contains(point),action)
+        }
+    }
+
+    func testOffFollowupDoesNotInventAskedQuestion() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.holdContext = true
+        run.perform = { _,_,_,_ in "PASS" }
+        desk.hear(claim)
+        let cached = try XCTUnwrap(desk.meeting.cue?.question)
+        desk.hear("I did this in the prototype environment.")
+        desk.reviewLastTurn()
+        try await settle(run)
+        XCTAssertFalse(try XCTUnwrap(run.requests.last).contains(cached),cached)
+    }
+
+    func testPreviewLatestTurn() async throws {
+        let desk = desk()
+        desk.models.search = .preview
+        desk.hear(claim)
+        desk.hear("Zebra")
+        XCTAssertTrue(desk.livePreview.isEmpty || desk.livePreview.contains("Zebra"))
+    }
+
+    func testProjectAndExternalChangesInLiveAndCheck() async throws {
+        for live in [true,false] {
+            for outside in [true,false] {
+                let desk = desk(), settings = desk.models
+                desk.manual = true
+                let run = live ? settings.live : settings.checkRun
+                let text = "I changed the booking refund approval flow" + (outside ? " on their end." : ".")
+                let label = "Git birch-web @ abcdefaa"
+                var inspected = 0
+                desk.inspectWork = { _,_,_,_ in
+                    inspected += 1
+                    return [(label,"Matching path bookings/refundApproval.ts. Authorship unverified.")]
+                }
+                desk.manualSources = [("Restricted","Internal project excerpt")]
+                run.perform = { _,_,_,prompt in
+                    XCTAssertEqual(prompt.contains(label),!outside)
+                    XCTAssertFalse(prompt.contains("Internal project excerpt"))
+                    XCTAssertEqual(prompt.contains("LOOKUP"),live && !outside)
+                    return (live ? "SAY: The rollout still depends on who can authorize refunds.\n" : "") +
+                        (outside ? "Their deployment process is unknown." : "A file matches the topic, but authorship is unknown [R1].")
+                }
+                if live {
+                    settings.liveEnabled = true
+                    desk.hear(text)
+                } else { desk.check.analyze(text,desk:desk,explicit:true) }
+                try await settle(run)
+                XCTAssertEqual(inspected,outside ? 0 : 1)
+                XCTAssertEqual(run.sources.count,outside ? 0 : 1)
+                XCTAssertTrue(run.error.isEmpty,run.error)
+                XCTAssertFalse(run.answer.isEmpty)
+                XCTAssertNil(desk.current.project)
+            }
+        }
+    }
+
+    func testAutomaticProviderOnNewTypedAndAudioSessions() async throws {
+        for provider in ModelReview.Provider.allCases {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+            defer { defaults.removePersistentDomain(forName:suite) }
+            let initial = ReviewSettings(defaults:defaults)
+            initial.provider = provider
+            XCTAssertFalse(initial.automaticLive)
+            initial.automaticLive = true
+            let desk = Desk(defaults:defaults), settings = desk.models
+            XCTAssertTrue(settings.automaticLive)
+            if provider == .openAI || provider == .anthropic {
+                XCTAssertFalse(settings.canAdvise)
+                settings.key = "fixture-test-key"
+            }
+            var calls: [ModelReview.Provider] = []
+            settings.live.perform = { selected,_,_,_ in
+                calls.append(selected)
+                return "PASS"
+            }
+            desk.retaining = false
+            desk.manual = true
+            XCTAssertTrue(settings.liveEnabled)
+            desk.hear(generalization)
+            try await settle(settings.live)
+            XCTAssertEqual(calls,[provider])
+            settings.liveEnabled = false
+            desk.routeAudio(.both)
+            XCTAssertFalse(settings.liveEnabled)
+            desk.reset()
+            desk.retaining = false
+            desk.routeAudio(.both)
+            desk.audio.onTurn?(.system,generalization,nil)
+            try await settle(settings.live)
+            XCTAssertEqual(calls,[provider,provider])
+            desk.reset(sample:true)
+            XCTAssertFalse(settings.liveEnabled)
+            desk.reset()
+            desk.startReplay("First fictional claim should be quick.")
+            XCTAssertFalse(settings.liveEnabled)
+            desk.reset()
+            settings.provider = provider == .codex ? .anthropic : .codex
+            XCTAssertFalse(settings.automaticLive)
+            settings.provider = provider
+            if provider != .apple {
+                settings.search = .preview
+                desk.manual = true
+                XCTAssertFalse(settings.liveEnabled)
+            }
+            settings.automaticLive = false
+            XCTAssertFalse(ReviewSettings(defaults:defaults).automaticLive)
+        }
+    }
+
+    func testSignedInClarificationWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_TRANSFER"] == "1", env["CI"] == nil else { return }
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.holdContext = true
+        desk.models.liveEnabled = true
+        let provider = run.perform
+        run.perform = { _,_,_,_ in
+            "SAY: Hiding a field can be simple, while adding a similar field may require the server to save it.\nThe timing covers only the original edits."
+        }
+        desk.hear(generalization)
+        try await settle(run)
+        desk.asked()
+        run.perform = provider
+        desk.hear("Morgan replied, I did this in the prototype environment with mocked data and a role switcher.")
+        for _ in 0..<300 where run.busy { try await Task.sleep(for:.milliseconds(100)) }
+        print("Synthetic clarification",run.error,desk.wording,run.recommendation)
+        XCTAssertEqual(run.requests.count,1)
+        XCTAssertFalse(desk.wording.isEmpty)
+        XCTAssertFalse(desk.wording.contains("prototype shows a field can be hidden"))
+        XCTAssertTrue(desk.records.isEmpty)
+    }
+
     func testSignedInSyntheticCueWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_SYNTHETIC_CUE"] == "1", env["CI"] == nil else { return }
