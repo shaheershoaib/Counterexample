@@ -481,6 +481,29 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testLiveCorrectingTheStatementTriggersAnotherReview() async throws {
+        for speaker in [Speaker.typed, .others] {
+            let desk = desk(), run = desk.models.live
+            desk.manual = speaker == .typed
+            desk.models.liveEnabled = true
+            var calls = 0
+            let correction = "The prototype did save bookings."
+            run.perform = { _,_,_,prompt in
+                calls += 1
+                if calls == 1 { return "SAY: The prototype did not save bookings.\nThe mock endpoint was read-only [R2]." }
+                XCTAssertTrue(prompt.contains(correction))
+                return "PASS"
+            }
+            desk.hear(claim,speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(desk.wording,"The prototype did not save bookings.")
+            desk.hear(correction,speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(calls,2)
+            XCTAssertTrue(run.quiet)
+        }
+    }
+
     func testLiveCancelsPendingSpeechAndKeepsUnspokenAdviceOutOfReplies() async throws {
         let desk = desk(), run = desk.models.live
         desk.manual = true

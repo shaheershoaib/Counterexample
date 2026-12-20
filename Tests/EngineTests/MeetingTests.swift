@@ -15,6 +15,18 @@ final class MeetingTests: XCTestCase {
         XCTAssertNil(m.cue)
         XCTAssertEqual(m.history.count, 2)
     }
+    func testLiveStatementsKeepWordOrderAndSpeaker() {
+        for speaker in [Speaker.typed,.you,.others] {
+            for text in ["Customers MANAGE bookings!", "BOOKINGS manage customers!"] {
+                var m = Meeting()
+                m.hear("Customers can change every booking.",speaker:.typed,advising:true)
+                m.hear(text,speaker:speaker,wording:"Customers manage bookings.",advising:true)
+                let said = text.hasPrefix("Customers") && speaker != .others
+                XCTAssertEqual(m.exchange?.question == text,said)
+            }
+        }
+    }
+
     func testLiveKeepsFirstQualificationAcrossSeveralFollowUps() throws {
         var m = Meeting()
         m.hear("The new booking screen is ready for every branch.",speaker:.typed,advising:true)

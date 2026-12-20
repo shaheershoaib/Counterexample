@@ -55,8 +55,13 @@ public struct Meeting {
 
     private mutating func continueExchange(_ text: String, speaker: Speaker, wording: String?, advising: Bool) -> Bool {
         if speaker == .replay { return false }
-        if let cue, [advising ? nil : cue.question,wording].compactMap({ $0 }).contains(where:{
-            Coach.repeats(text,question:$0)
+        if let cue, [advising ? nil : cue.question,wording].compactMap({ $0 }).contains(where:{ line in
+            guard advising, !line.hasSuffix("?") else { return Coach.repeats(text,question:line) }
+            // A correction can use all the same keywords in a different order or add "not".
+            func words(_ value: String) -> [Substring] {
+                value.lowercased().split { $0.isWhitespace || $0.isPunctuation }
+            }
+            return speaker != .others && !line.isEmpty && words(text) == words(line)
         }) {
             asked(text)
             return true

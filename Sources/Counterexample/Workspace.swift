@@ -362,7 +362,7 @@ private struct Focus: View {
                 }
             } else if run.quiet {
                 HStack {
-                    Text(desk.manual ? "Ready for the next turn" : "Listening").foregroundStyle(.secondary)
+                    Text("Ready for the next turn").foregroundStyle(.secondary)
                     Spacer()
                     Button("New topic") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
                 }
