@@ -48,6 +48,17 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertFalse(WorkEvidence.canList(link))
     }
 
+    func testOnlyAppleGitCanReplaceTheSystemLauncher() {
+        let launcher = URL(fileURLWithPath:"/usr/bin/git")
+        XCTAssertFalse(WorkEvidence.isAppleGit(launcher))
+        XCTAssertFalse(WorkEvidence.isAppleGit(URL(fileURLWithPath:"/usr/bin/true")))
+        XCTAssertFalse(WorkEvidence.isAppleGit(root.appendingPathComponent("git")))
+        XCTAssertEqual(WorkEvidence.gitExecutable(paths:[]),launcher)
+        XCTAssertEqual(WorkEvidence.gitExecutable(paths:["/usr/bin/true",root.path + "/git"]),launcher)
+        let selected = WorkEvidence.gitExecutable()
+        XCTAssertTrue(selected == launcher || WorkEvidence.isAppleGit(selected))
+    }
+
     func testScopedChangesAgainstArchitecture() async throws {
         let target = "demo/prototype/features/bookings/components/grid.tsx"
         try fixture(repos[0],files:[

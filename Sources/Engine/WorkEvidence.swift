@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OSLog
+import Security
 
 /// Local tracking refs are snapshots. Neither timestamps nor workflow definitions prove delivery.
 public enum WorkEvidence {
@@ -59,7 +60,33 @@ public enum WorkEvidence {
         return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
     }
 
+    // /usr/bin/git is a developer-tools launcher. Its first lookup can exhaust the Live deadline.
+    static func gitExecutable(paths: [String] = ["/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+                                                 "/Library/Developer/CommandLineTools/usr/bin/git"]) -> URL {
+        for path in paths {
+            let url = URL(fileURLWithPath:path).resolvingSymlinksInPath()
+            guard url.path.wholeMatch(of:#//(?:Applications/Xcode[A-Za-z0-9_.-]*\.app/Contents/Developer|Library/Developer/CommandLineTools)/usr/bin/git/#) != nil else { continue }
+            var part = url, info = stat()
+            while part.path != "/", lstat(part.path,&info) == 0, info.st_uid == 0,
+                  info.st_mode & S_IFMT == (part == url ? S_IFREG : S_IFDIR),
+                  info.st_mode & 0o022 == 0 || (part.path == "/Applications" && info.st_gid == 80 && info.st_mode & 0o002 == 0) {
+                part.deleteLastPathComponent()
+            }
+            if part.path == "/", access(url.path,X_OK) == 0, isAppleGit(url) { return url }
+        }
+        return URL(fileURLWithPath:"/usr/bin/git")
+    }
+
+    static func isAppleGit(_ url: URL) -> Bool {
+        var code: SecStaticCode?, requirement: SecRequirement?
+        guard SecRequirementCreateWithString("anchor apple and identifier \"com.apple.git\"" as CFString,
+                                             [],&requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCreateWithPath(url as CFURL,[],&code) == errSecSuccess, let code else { return false }
+        return SecStaticCodeCheckValidity(code,SecCSFlags(rawValue:kSecCSCheckAllArchitectures),requirement) == errSecSuccess
+    }
+
     private struct Lookup {
+        let executable = WorkEvidence.gitExecutable()
         let root: URL
         let deadline: DispatchTime
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
@@ -338,19 +365,8 @@ public enum WorkEvidence {
         // Read only committed objects. No checkout, shell, credential helpers, hooks, external diff or lazy fetch.
         func git(_ name: String, _ arguments: [String]) -> String? {
             guard active else { return nil }
-            #if DEBUG
-            let begin = ContinuousClock.now
-            var launched: ContinuousClock.Instant?, drained: ContinuousClock.Instant?
-            defer {
-                let end = ContinuousClock.now
-                if end - begin > .milliseconds(50), ProcessInfo.processInfo.environment["CX_MEASURE_DIR"] != nil {
-                    let launch = launched ?? end, drain = drained ?? end
-                    print("Slow Git",arguments[0],"setup + launch",launch - begin,"read",drain - launch,"exit",end - drain)
-                }
-            }
-            #endif
             let process = Process(), output = Pipe()
-            process.executableURL = URL(fileURLWithPath:"/usr/bin/git")
+            process.executableURL = executable
             process.currentDirectoryURL = root
             process.environment = ["PATH":"/usr/bin:/bin","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null",
                 "GIT_ALLOW_PROTOCOL":"","GIT_TERMINAL_PROMPT":"0","GIT_ATTR_NOSYSTEM":"1"]
@@ -364,9 +380,6 @@ public enum WorkEvidence {
             let finished = DispatchSemaphore(value:0)
             process.terminationHandler = { _ in finished.signal() }
             do { try process.run() } catch { return nil }
-            #if DEBUG
-            launched = .now
-            #endif
             let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
             DispatchQueue.global().asyncAfter(deadline:deadline,execute:timeout)
             defer {
@@ -378,9 +391,6 @@ public enum WorkEvidence {
                 guard active, data.count + bytes.count <= 384_000 else { return nil }
                 data.append(bytes)
             }
-            #if DEBUG
-            drained = .now
-            #endif
             guard finished.wait(timeout:deadline) == .success, process.terminationStatus == 0, active else { return nil }
             return String(data:data,encoding:.utf8)
         }
