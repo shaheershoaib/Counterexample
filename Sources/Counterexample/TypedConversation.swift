@@ -21,9 +21,9 @@ struct MeetingAI: View {
                         Spacer()
                     }
                     if let last = desk.meeting.turns.last, !run.busy,
-                       run.advice(for:last.id) == nil || !run.error.isEmpty || (run.turnID == last.id && run.limitation != nil) {
-                        Button(run.error.isEmpty && run.limitation == nil ? "Review latest" : "Retry") { desk.reviewLastTurn() }
-                            .disabled(desk.folderAccess == .checking && run.limitation != nil)
+                       run.advice(for:last.id) == nil || !run.error.isEmpty || (run.turnID == last.id && run.canRetryWork) {
+                        Button(run.error.isEmpty && !run.canRetryWork ? "Review latest" : "Retry") { desk.reviewLastTurn() }
+                            .disabled(desk.folderAccess == .checking && run.canRetryWork)
                             .help("Enable AI for this meeting and review the latest statement")
                     }
                 } else if settings.ready {

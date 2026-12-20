@@ -133,6 +133,7 @@ final class ReviewRun: ObservableObject {
     @Published private(set) var answer = ""
     @Published private(set) var quiet = false
     @Published private(set) var workTimedOut = false
+    private(set) var canRetryWork = false
     private var line: String?
     var spokenLine: String? { line ?? question }
     @Published private(set) var error = ""
@@ -206,6 +207,7 @@ final class ReviewRun: ObservableObject {
         line = nil
         quiet = false
         workTimedOut = false
+        canRetryWork = false
         answer = ""
         error = ""
         draft = nil
@@ -265,7 +267,7 @@ final class ReviewRun: ObservableObject {
             output.finish()
         }
         defer { lookup.cancel(); timeout.cancel() }
-        try? await Task.sleep(for:.milliseconds(50))
+        try? await Task.sleep(for:.milliseconds(50),tolerance:.milliseconds(2))
         var iterator = stream.makeAsyncIterator()
         return await iterator.next()
     }
@@ -299,7 +301,7 @@ final class ReviewRun: ObservableObject {
                       settings.key == key, settings.search == mode else { throw CancellationError() }
             }
             do {
-                if automatic && (!live || material.work == nil) { try await Task.sleep(for:.milliseconds(live ? 50 : 200)) }
+                if automatic && (!live || material.work == nil) { try await Task.sleep(for:.milliseconds(live ? 50 : 200),tolerance:live ? .milliseconds(2) : nil) }
                 try check()
                 var preview = preview
                 if let work = material.work, automatic || provider == .apple {
@@ -307,6 +309,7 @@ final class ReviewRun: ObservableObject {
                     try check()
                     lookingUpWork = false
                     workTimedOut = snapshot == nil
+                    canRetryWork = snapshot?.canRetry ?? true
                     searchedWork = !workTimedOut
                     limitation = workTimedOut ? "Git lookup timed out. This review uses the available context." : snapshot?.limitation
                     for (title,detail) in (snapshot?.records ?? []).prefix(7) {

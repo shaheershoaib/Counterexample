@@ -666,15 +666,16 @@ final class InvestigationFlowTests: XCTestCase {
             if typed { desk.manual = true } else { desk.routeAudio(.system) }
             for _ in 0..<50 where resume == nil { try await Task.sleep(for:.milliseconds(5)) }
             XCTAssertEqual(probes,1)
+            let start = ContinuousClock.now
             run.perform = { _,_,_,prompt in
                 calls += 1
+                if calls == 1 { XCTAssertLessThan(start.duration(to:.now),.milliseconds(300)) }
                 XCTAssertEqual(prompt.contains("[R2]"),calls == 2)
                 return "PASS"
             }
-            let start = ContinuousClock.now
             desk.hear(generalization,speaker:typed ? .typed : .others)
             try await settle(run)
-            XCTAssertLessThan(start.duration(to:.now),.milliseconds(300))
+            XCTAssertTrue(run.canRetryWork)
             XCTAssertTrue(run.limitation?.contains("folder access") == true)
             XCTAssertNil(run.earlyEvidence)
             resume?.resume(returning:true)
@@ -687,6 +688,24 @@ final class InvestigationFlowTests: XCTestCase {
             XCTAssertEqual(probes,1)
             XCTAssertEqual(run.sources.count,facts.count)
         }
+    }
+
+    func testChosenProjectStillChecksAccessButAnEmptySearchDoesNotInviteRetry() async throws {
+        let desk = desk(), run = desk.models.live
+        var probes = 0
+        desk.project = "birch-studio"
+        desk.current.project = MeetingContext.scope(desk.project,projects:desk.projects,repositories:desk.repositories)
+        desk.holdContext = true
+        desk.probeFolder = { _ in probes += 1; return true }
+        desk.inspectWork = { _,_,_,_ in [] }
+        desk.manual = true
+        desk.models.liveEnabled = true
+        run.perform = { _,_,_,_ in "PASS" }
+        desk.hear(generalization)
+        try await settle(run)
+        XCTAssertEqual(probes,1)
+        XCTAssertNotNil(run.limitation)
+        XCTAssertFalse(run.canRetryWork)
     }
 
     func testFolderProbeFollowsConsentAndScope() async throws {

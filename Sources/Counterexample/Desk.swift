@@ -22,7 +22,7 @@ final class Desk: ObservableObject {
     var probeFolder: ((URL) async -> Bool)?
 
     private func prepareFolder() {
-        guard advising, !holdContext, folderAccess == .idle, let root = workRoot,
+        guard advising, !holdContext || project != nil, folderAccess == .idle, let root = workRoot,
               inspectWork == nil || probeFolder != nil else { return }
         folderAccess = .checking
         folderTask = Task { [weak self,probeFolder] in
@@ -55,15 +55,15 @@ final class Desk: ObservableObject {
                 if live {
                     guard let self, !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
                     self.prepareFolder()
-                    for _ in 0..<8 where self.folderAccess == .checking && !Task.isCancelled {
-                        try? await Task.sleep(for:.milliseconds(10))
+                    if self.folderAccess == .checking {
+                        try? await Task.sleep(for:.milliseconds(50),tolerance:.milliseconds(2))
                     }
                     guard !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
                     if self.folderAccess == .checking {
-                        return WorkEvidence.Snapshot([],limitation:"Still waiting for folder access. Retry when access is ready.")
+                        return WorkEvidence.Snapshot([],limitation:"Still waiting for folder access. Retry when access is ready.",canRetry:true)
                     }
                     if self.folderAccess == .unavailable {
-                        return WorkEvidence.Snapshot([],limitation:"Git folder unavailable. Check folder access and retry.")
+                        return WorkEvidence.Snapshot([],limitation:"Git folder unavailable. Check folder access and retry.",canRetry:true)
                     }
                 }
                 if let inspectWork { return WorkEvidence.Snapshot(await inspectWork(root,claim,scope,repos)) }

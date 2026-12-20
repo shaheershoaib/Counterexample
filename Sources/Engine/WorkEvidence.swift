@@ -23,9 +23,11 @@ public enum WorkEvidence {
     public struct Snapshot {
         public let records: [(String,String)]
         public let limitation: String?
-        public init(_ records: [(String,String)], limitation: String? = nil) {
+        public let canRetry: Bool
+        public init(_ records: [(String,String)], limitation: String? = nil, canRetry: Bool = false) {
             self.records = records
             self.limitation = limitation
+            self.canRetry = canRetry
         }
     }
 
@@ -50,7 +52,7 @@ public enum WorkEvidence {
             Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
             if Task.isCancelled { return Snapshot([]) }
             if !lookup.active {
-                return Snapshot(docs,limitation:docs.isEmpty ? "Git lookup timed out before a match could be verified." : "Git lookup reached its time limit. Showing verified matches only.")
+                return Snapshot(docs,limitation:docs.isEmpty ? "Git lookup timed out before a match could be verified." : "Git lookup reached its time limit. Showing verified matches only.",canRetry:true)
             }
             return Snapshot(docs,limitation:lookup.limitation)
         }
