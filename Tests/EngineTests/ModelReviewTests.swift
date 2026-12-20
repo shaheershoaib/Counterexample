@@ -9,7 +9,23 @@ final class ModelReviewTests: XCTestCase {
         for prompt in prompts {
             XCTAssertTrue(prompt?.contains("Grant the reported premise") == true)
             XCTAssertTrue(prompt?.contains("Lead with the concrete") == true)
+            XCTAssertTrue(prompt?.contains("missing rule") == true)
+            XCTAssertTrue(prompt?.contains("accepted tradeoffs") == true)
         }
+    }
+
+    func testLiveKeepsACompleteSpokenPointWhenProviderWrapsIt() throws {
+        let point = "A family could make one payment for two separate memberships, so the payment count alone cannot tell us how many people should receive an invitation."
+        let source = "The receipt records one transaction [R1]."
+        for body in ["**SAY:** \(point)\n\n**Reason:** \(source)\n**WHY:** A second guest could lose their invitation.",
+                     "SAY: \(point)\n\(source)\nWHY: A second guest could lose their invitation."] {
+            let result = try ModelReview.liveAssessment(body,citations:[],work:["[R1]"])
+            XCTAssertEqual(result.line,point)
+            XCTAssertEqual(result.answer,source)
+            XCTAssertEqual(result.example,"A second guest could lose their invitation.")
+            XCTAssertThrowsError(try ModelReview.liveAssessment(body,citations:[],work:["[R2]"]))
+        }
+        XCTAssertThrowsError(try ModelReview.liveAssessment("SAY: \(point)\nWHY: A second guest could lose their invitation.",citations:[],work:[]))
     }
 
     func testLivePreparedExampleIsSeparateAndOptional() throws {

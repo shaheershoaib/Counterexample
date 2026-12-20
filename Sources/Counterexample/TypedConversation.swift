@@ -93,6 +93,9 @@ struct TypedConversation: View {
             .onChange(of:desk.meeting.turns.last?.id) {
                 if nearBottom || desk.meeting.turns.last?.speaker == .typed { reader.scrollTo("latest",anchor:.bottom) }
             }
+            .onChange(of:run.checkingExample) {
+                if run.checkingExample && nearBottom { reader.scrollTo("latest",anchor:.bottom) }
+            }
             .onChange(of:run.busy) {
                 if !run.busy && nearBottom { reader.scrollTo("latest",anchor:.bottom) }
             }
@@ -119,7 +122,9 @@ struct TypedConversation: View {
             Text(verbatim:advice.reason).font(.readingBody).foregroundStyle(.secondary)
                 .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
-        if let example = advice.example {
+        if let detail = advice.investigation {
+            InvestigatedExample(detail:detail,copy:desk.copy)
+        } else if let example = advice.example {
             PreparedExample(text:example,copy:desk.copy).id(example)
         }
         if !advice.status.isEmpty && (!current || run.quiet) {

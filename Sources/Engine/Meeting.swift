@@ -82,6 +82,23 @@ public struct Meeting {
 
     public var wantsExplanation: Bool { exchange?.reply.map(Self.elaboration) == true }
 
+    // Local quotation only. Do not promote a participant's assertion to independent evidence.
+    public var earlierStatement: String? {
+        guard let latest = turns.last, !wantsExplanation else { return nil }
+        let terms = Coach.liveSubject(latest.text,projects:[]).filter { $0.count >= 4 }
+        guard terms.count >= 2 else { return nil }
+        let prior = turns.dropLast().suffix(min(5,max(0,sourceTurn - 1 - contextFloor)))
+        var best = 1, match: String?
+        for turn in prior.reversed() where turn.text != latest.text {
+            let text = String(turn.text.prefix(220))
+            let score = terms.intersection(Coach.tokens(text)).count
+            guard score > best, ModelReview.shareable(text) else { continue }
+            best = score
+            match = turn.label(names) + " · " + text
+        }
+        return match
+    }
+
     public var liveContext: [String] {
         turns.dropLast().suffix(min(5,max(0,sourceTurn - 1 - contextFloor))).map { $0.label(names) + ": " + $0.text }
     }

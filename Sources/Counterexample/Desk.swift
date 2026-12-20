@@ -19,6 +19,25 @@ final class Desk: ObservableObject {
     enum FolderAccess { case idle, checking, allowed, unavailable }
     @Published private(set) var folderAccess = FolderAccess.idle
     private var folderTask: Task<Void,Never>?
+    private var preparation: Task<Void,Never>?
+    private(set) var workIndex: WorkEvidence.Index?
+
+    private func prepareHistory() {
+        preparation?.cancel()
+        workIndex = nil
+        guard advising, folderAccess == .allowed, let root = workRoot, inspectWork == nil,
+              !externalWork, !holdContext || project != nil else { return }
+        let catalog = repositories, selected = project
+        preparation = Task { [weak self] in
+            while !Task.isCancelled {
+                let index = await WorkEvidence.prepare(root:root,project:selected,repositories:catalog)
+                guard !Task.isCancelled, self?.advising == true, self?.workRoot == root,
+                      self?.repositories == catalog, self?.project == selected else { return }
+                self?.workIndex = index
+                try? await Task.sleep(for:.seconds(90))
+            }
+        }
+    }
     private var folderWaiter: AsyncStream<Void>.Continuation?
     var probeFolder: ((URL) async -> Bool)?
 
@@ -33,6 +52,7 @@ final class Desk: ObservableObject {
             else { allowed = await Task.detached { WorkEvidence.canList(root) }.value }
             guard !Task.isCancelled, self?.workRoot == root else { return }
             self?.folderAccess = allowed ? .allowed : .unavailable
+            if allowed { self?.prepareHistory() }
             self?.folderWaiter?.finish()
             self?.folderWaiter = nil
         }
@@ -44,6 +64,9 @@ final class Desk: ObservableObject {
         workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
         models.onEnable = { [weak self] in self?.prepareFolder() }
         models.live.onWithdraw = { [weak self] in
+            self?.preparation?.cancel()
+            self?.preparation = nil
+            self?.workIndex = nil
             self?.folderTask?.cancel()
             self?.folderTask = nil
             self?.folderWaiter?.finish()
@@ -83,7 +106,7 @@ final class Desk: ObservableObject {
                     }
                 }
                 if let inspectWork { return WorkEvidence.Snapshot(await inspectWork(root,claim,scope,repos)) }
-                return await WorkEvidence.snapshot(root:root,claim:claim,project:scope,repositories:repos,live:live)
+                return await WorkEvidence.snapshot(root:root,claim:claim,project:scope,repositories:repos,live:live,index:live ? self?.workIndex : nil)
             }
         }
         if project == nil || !projects.contains(where:{ $0.lowercased() == project?.lowercased() }) {
@@ -197,7 +220,11 @@ final class Desk: ObservableObject {
         let version = revision, selected = project, held = holdContext, catalog = repositories
         let grant = models.authorization, ready = !indexing && !fetching
         return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,
-                              subject:subject,reuseAllowed:{ [weak self] in
+                              subject:subject,earlier:meeting.earlierStatement,currentSources:{ [weak self] in
+            guard let self else { return false }
+            return self.revision == version && self.repositories == catalog &&
+                self.models.authorization == grant && self.externalWork == outside
+        },reuseAllowed:{ [weak self] in
             guard let self, ready, !self.indexing, !self.fetching else { return false }
             return self.advising && self.session == token && self.revision == version &&
                 self.current.project == scope && self.project == selected && self.holdContext == held &&
@@ -208,7 +235,8 @@ final class Desk: ObservableObject {
                               passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }
             return self.advising && self.session == token && self.current.project == scope &&
-                self.meeting.cueTurn?.id == turn
+                self.meeting.cueTurn?.id == turn && self.meeting.turns.last?.id == turn &&
+                self.project == selected && self.holdContext == held && self.externalWork == outside
         })
     }
 
@@ -296,7 +324,9 @@ final class Desk: ObservableObject {
     @Published var projects: [String] = []
     @Published var project: String?
     @Published var localRoot: URL?
-    var repositories: [String] = []
+    var repositories: [String] = [] {
+        didSet { if oldValue != repositories { prepareHistory() } }
+    }
     @Published var contextNote = ""
     @Published var checking = false
     @Published var fetching = false
@@ -427,6 +457,10 @@ final class Desk: ObservableObject {
             current.updated = Date()
         }
         inferProject(from:text)
+        if meeting.cue?.id == old, meeting.exchange?.id == exchange, models.live.busy,
+           meeting.turns.last?.id != models.live.turnID {
+            models.live.cancel()
+        }
         if meeting.cue?.id != old || meeting.exchange?.id != exchange {
             if advising, meeting.directExplanation, let preceding, let turn = meeting.cueTurn?.id,
                models.live.explain(from:preceding,for:turn) {

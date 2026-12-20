@@ -78,6 +78,86 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertTrue(selected == launcher || WorkEvidence.isAppleGit(selected))
     }
 
+    func testWiderChangeFollowsMergeAndChecksExactRoute() async throws {
+        let screen = "packages/birch/demo/features/reservations/calendar.tsx"
+        let url = try fixture(repos[0],files:[screen:"original"],author:"Robin Blue")
+        func commit(_ path: String, _ text: String, _ author: String) throws {
+            let file = url.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try text.write(to:file,atomically:true,encoding:.utf8)
+            try git(url,"add",".")
+            try git(url,"-c","user.name=\(author)","-c","user.email=dev@example.invalid","commit","-qm","internal hidden message")
+        }
+        try git(url,"switch","-qc","edit")
+        try commit("packages/birch/demo/app/api/reservations/transfer/route.ts","""
+        // Prototype only. Not in the public API. Stores moves in memory. hidden words stay here.
+        export async function POST() {
+            switch (action) {
+            case 'manager_transfer': return move()
+            case 'deny_refund': return stop()
+            case 'refund_failed': return stop()
+            case 'undo': return revert()
+            }
+        }
+        ""","Robin Blue")
+        try commit("packages/birch/demo/app/api/donations/transfer/route.ts","""
+        // Prototype only. In-memory.
+        export function POST() { switch (action) { case 'undo': case 'merge': case 'archive': break } }
+        ""","Robin Blue")
+        try commit(screen,"<span />","Sam Green")
+        try git(url,"switch","-q","main")
+        try git(url,"-c","user.name=Lee Doe","-c","user.email=dev@example.invalid","merge","-q","--no-ff","edit","-m","merge")
+        try git(url,"update-ref","refs/remotes/origin/main","HEAD")
+        try fixture(repos[1],files:["app/api/reservations/route.ts":"export function GET() {}"],author:"Robin Blue")
+        let snapshot = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let investigate = try XCTUnwrap(snapshot.investigate)
+        let details = await investigate().map { $0.0 + " " + $0.1 }.joined(separator:" ")
+        for expected in ["merge","reservations/transfer","in memory","POST","undo","manager transfer","orchid-web","no exact route"] {
+            XCTAssertTrue(details.contains(expected),expected)
+        }
+        for unsafe in ["hidden","donations","Robin","Sam","move()","refund"] { XCTAssertFalse(details.contains(unsafe),unsafe) }
+        try git(url,"remote","set-url","origin","https://github.com/Other/orchid-studio.git")
+        let revoked = await investigate()
+        XCTAssertTrue(revoked.isEmpty)
+    }
+
+    func testWiderChangeDoesNotReverseNegatedDocumentation() async throws {
+        try fixture(repos[0],files:[
+            "features/reservations/calendar.tsx":"<div />",
+            "app/api/reservations/route.ts":"// Replaces the prototype. Records are no longer in memory.\nexport function POST() {}"
+        ])
+        let snapshot = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let investigate = try XCTUnwrap(snapshot.investigate)
+        let text = await investigate().map { $0.1 }.joined()
+        XCTAssertTrue(text.contains("POST"))
+        XCTAssertFalse(text.contains("simulated"))
+        XCTAssertFalse(text.contains("in memory"))
+    }
+
+    func testPreparedHistoryIsBoundToTheApprovedOriginAndHead() async throws {
+        let repo = try fixture(repos[0],files:["views/reservations/calendar.tsx":"old"])
+        let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+        let read = { (catalog:[String]) in
+            await WorkEvidence.snapshot(root:self.root,claim:self.claim,project:nil,repositories:catalog,live:true,index:index)
+        }
+        for _ in 0..<2 {
+            let warm = await read(repos)
+            XCTAssertTrue(warm.usedIndex)
+            XCTAssertTrue(warm.records.first?.1.contains("calendar") == true)
+        }
+        try git(repo,"remote","set-url","origin","https://github.com/Unknown/orchid-studio.git")
+        let denied = await read(repos)
+        XCTAssertTrue(denied.records.isEmpty)
+        try git(repo,"remote","set-url","origin","https://github.com/Design/orchid-studio.git")
+        try "next".write(to:repo.appendingPathComponent("schedule.tsx"),atomically:true,encoding:.utf8)
+        try git(repo,"add",".")
+        try git(repo,"-c","user.name=Sam Green","-c","user.email=example@example.invalid","commit","-qm","later")
+        try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
+        let refreshed = await read(repos)
+        XCTAssertFalse(refreshed.usedIndex)
+        XCTAssertTrue(refreshed.records.first?.1.contains("schedule.tsx") == true)
+    }
+
     func testScopedChangesAgainstArchitecture() async throws {
         let target = "demo/prototype/features/bookings/components/grid.tsx"
         try fixture(repos[0],files:[
@@ -225,6 +305,21 @@ final class WorkEvidenceTests: XCTestCase {
         let start = ContinuousClock.now
         let snapshot = await WorkEvidence.snapshot(root:URL(fileURLWithPath:path),claim:claim,project:nil,repositories:catalog.components(separatedBy:","),live:true)
         print("Live lookup",start.duration(to:.now),"limited",snapshot.limitation != nil)
+        if let terms = env["CHECK_DEEP_TERMS"] {
+            let deeper = await snapshot.investigate?() ?? []
+            let facts = deeper.map { $0 + " " + $1 }.joined()
+            let expected = terms.split(separator:",")
+            let matches = expected.filter { facts.localizedCaseInsensitiveContains(String($0)) }
+            print("Investigation",start.duration(to:.now),"records",deeper.count,"matches",matches.count)
+            XCTAssertEqual(matches.count,expected.count)
+            let root = URL(fileURLWithPath:path), repos = catalog.components(separatedBy:",")
+            let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+            let warm = ContinuousClock.now
+            let prepared = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true,index:index)
+            print("Warm lookup",warm.duration(to:.now),"used index",prepared.usedIndex)
+            XCTAssertTrue(prepared.usedIndex)
+            XCTAssertTrue(prepared.records.elementsEqual(snapshot.records,by:==))
+        }
         let docs = snapshot.records
         let check = await WorkEvidence.inspect(root:URL(fileURLWithPath:path),claim:claim,project:nil,repositories:catalog.components(separatedBy:","))
         XCTAssertEqual(check.count,docs.count)

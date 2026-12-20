@@ -22,11 +22,44 @@ public enum WorkEvidence {
         await snapshot(root:root,claim:claim,project:project,repositories:repositories,live:false).records
     }
 
+    public struct Index: Sendable {
+        fileprivate let root: URL
+        fileprivate var entries: [String:Entry] = [:]
+    }
+
+    fileprivate struct Entry: Sendable {
+        let head: String
+        let authors: String
+        let paths: String?
+    }
+
+    // Keep only the two bounded metadata inventories, never a patch or a transcript.
+    public static func prepare(root: URL, project: String?, repositories: [String]) async -> Index {
+        let task = Task.detached(priority:.utility) {
+            var index = Index(root:root)
+            let scan = Lookup(root:root,live:true,deadline:.now() + .seconds(3))
+            let candidates = scan.trusted(MeetingContext.projects(root:root),catalog:repositories,families:[])
+            guard candidates.count <= 12 else { return index }
+            for name in candidates where project == nil || name.lowercased() == project?.lowercased() ||
+                MeetingContext.key(for:name) == project?.lowercased() {
+                guard scan.active, let head = scan.revision(name),
+                      let authors = scan.authors(name,at:head) else { continue }
+                index.entries[name] = Entry(head:head,authors:authors,paths:scan.paths(name,at:head))
+            }
+            return index
+        }
+        return await withTaskCancellationHandler(operation:{ await task.value },onCancel:{ task.cancel() })
+    }
+
     public struct Snapshot {
+        public internal(set) var usedIndex = false
         public let records: [(String,String)]
         public let limitation: String?
         public let canRetry: Bool
-        public init(_ records: [(String,String)], limitation: String? = nil, canRetry: Bool = false) {
+        public var investigate: (@Sendable () async -> [(String,String)])?
+        public init(_ records: [(String,String)], limitation: String? = nil, canRetry: Bool = false,
+                    investigate: (@Sendable () async -> [(String,String)])? = nil) {
+            self.investigate = investigate
             self.records = records
             self.limitation = limitation
             self.canRetry = canRetry
@@ -44,11 +77,12 @@ public enum WorkEvidence {
         return readdir(directory) != nil || errno == 0
     }
 
-    public static func snapshot(root: URL, claim: String, project: String?, repositories: [String], live: Bool) async -> Snapshot {
+    public static func snapshot(root: URL, claim: String, project: String?, repositories: [String], live: Bool, index: Index? = nil) async -> Snapshot {
         guard !external(claim) else { return Snapshot([],limitation:"The work was described as external.") }
         let worker = Task.detached(priority:.userInitiated) {
             let start = DispatchTime.now()
             var lookup = Lookup(root:root,live:live,deadline:live ? start + .milliseconds(1200) : .now() + .seconds(3))
+            if live, index?.root == root { lookup.index = index }
             let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
             let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
@@ -56,7 +90,19 @@ public enum WorkEvidence {
             if !lookup.active {
                 return Snapshot(docs,limitation:docs.isEmpty ? "Git lookup timed out before a match could be verified." : "Git lookup reached its time limit. Showing verified matches only.",canRetry:true)
             }
-            return Snapshot(docs,limitation:lookup.limitation)
+            var result = Snapshot(docs,limitation:lookup.limitation)
+            result.usedIndex = lookup.usedIndex
+            if live, let change = lookup.matched, let head = lookup.revision(change.name) {
+                let names = lookup.scope
+                result.investigate = {
+                    let task = Task.detached(priority:.utility) {
+                        let scan = Lookup(root:root,live:true,deadline:.now() + .milliseconds(1100))
+                        return scan.trace(change,head:head,names:names,catalog:repositories)
+                    }
+                    return await withTaskCancellationHandler(operation:{ await task.value },onCancel:{ task.cancel() })
+                }
+            }
+            return result
         }
         return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
     }
@@ -93,6 +139,53 @@ public enum WorkEvidence {
         let deadline: DispatchTime
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
 
+        var matched: Change?
+        var scope: [String] = []
+        var index: Index?
+        var usedIndex = false
+
+        func trusted(_ folders: [String], catalog: [String], families: Set<String>) -> [String] {
+            let byName = Dictionary(grouping:catalog.map { $0.lowercased() }) { String($0.split(separator:"/").last ?? "") }
+            return folders.filter { name in
+                if !families.isEmpty, !families.contains(MeetingContext.key(for:name) ?? "") { return false }
+                let matches = byName[name.lowercased()] ?? []
+                guard active, name.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/#) != nil,
+                      catalog.isEmpty || matches.count == 1,
+                      !name.contains(#/(?i)\b(?:archive[d]?|backup|copy|old|worktree[s]?)\b/#),
+                      MeetingContext.excerpt(name) == name,
+                      safeRepository(name),
+                      let origin = MeetingContext.repository(in:root.appendingPathComponent(name))?.lowercased(),
+                      origin.split(separator:"/").last.map(String.init) == name.lowercased() else { return false }
+                return catalog.isEmpty || matches.first?.lowercased() == origin
+            }
+        }
+
+        func revision(_ name: String) -> String? {
+            guard let raw = git(name,["rev-parse","--verify","refs/remotes/origin/HEAD^{commit}"]) else { return nil }
+            let head = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+            return head.wholeMatch(of:#/[0-9a-f]{40}/#) != nil ? head : nil
+        }
+
+        func authors(_ name: String, at head: String) -> String? {
+            git(name,["log","--no-merges","-512","--no-show-signature","--no-notes","--no-decorate",
+                    "--no-color","--format=%H%x09%as%x09%an",head,"--"])
+        }
+
+        func paths(_ name: String, at head: String) -> String? {
+            git(name,["log","-64","--no-merges","--no-show-signature","--no-notes","--no-decorate",
+                    "--no-color","--no-renames","--no-ext-diff","--no-textconv","--name-only","--diff-filter=AM",
+                    "--format=%x00%H",head,"--"])
+        }
+
+        mutating func inventory(_ name: String, pathsOnly: Bool) -> String? {
+            if let entry = index?.entries[name], revision(name) == entry.head,
+               let value = pathsOnly ? entry.paths : entry.authors {
+                usedIndex = true
+                return value
+            }
+            return pathsOnly ? paths(name,at:"refs/remotes/origin/HEAD") : authors(name,at:"refs/remotes/origin/HEAD")
+        }
+
         var limitation: String?
         mutating func evidence(_ input: String, project: String?, catalog: [String]) -> [(String,String)] {
             guard active, root.isFileURL else { return [] }
@@ -112,29 +205,17 @@ public enum WorkEvidence {
             }
             let speaker = input.firstMatch(of:#/^([\p{L} .'-]{1,60}):\s*(?i:it took me|i|my|we)(?![\p{L}\p{N}_])/#)?.1
                 .trimmingCharacters(in:.whitespaces).lowercased()
-            let byName = Dictionary(grouping:catalog.map { $0.lowercased() }) { String($0.split(separator:"/").last ?? "") }
-            let names = folders.filter { name in
-                if project == nil, !families.isEmpty, !families.contains(MeetingContext.key(for:name) ?? "") { return false }
-                let matches = byName[name.lowercased()] ?? []
-                guard active, name.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/#) != nil,
-                      catalog.isEmpty || matches.count == 1,
-                      !name.contains(#/(?i)\b(?:archive[d]?|backup|copy|old|worktree[s]?)\b/#),
-                      MeetingContext.excerpt(name) == name,
-                      safeRepository(name),
-                      let origin = MeetingContext.repository(in:root.appendingPathComponent(name))?.lowercased(),
-                      origin.split(separator:"/").last.map(String.init) == name.lowercased() else { return false }
-                return catalog.isEmpty || matches.first?.lowercased() == origin
-            }
+            let names = trusted(folders,catalog:catalog,families:project == nil ? families : [])
             guard (1...12).contains(names.count), active else {
                 limitation = "No unambiguous set of trusted repositories. Check the project and folder."
                 return []
             }
+            scope = names
             let candidates = names.filter { name in project.map { $0.lowercased() == name.lowercased() } ?? true }
             limitation = "Repository history was unavailable. No work was attributed."
             var changes: [Change] = []
             for name in candidates where uiWork {
-                guard let log = git(name,["log","--no-merges","-512","--no-show-signature","--no-notes","--no-decorate",
-                    "--no-color","--format=%H%x09%as%x09%an","refs/remotes/origin/HEAD","--"]) else { return [] }
+                guard let log = inventory(name,pathsOnly:false) else { return [] }
                 var matches = 0
                 for row in log.split(separator:"\n") {
                     let fields = row.split(separator:"\t").map(String.init)
@@ -183,6 +264,7 @@ public enum WorkEvidence {
                 result.append(("Git \(change.name) @ \(change.sha.prefix(8))",
                                "\(change.date) author match \(matched) changed UI files including \(paths).\(delta) Sample only. Effort unknown."))
             }
+            matched = first
             return result + architecture(first,names:names)
         }
 
@@ -226,9 +308,7 @@ public enum WorkEvidence {
         private mutating func matchingChange(in names: [String], features: Set<String>) -> [(String,String)] {
             var matches: [(Change,Set<String>)] = []
             for name in names {
-                guard let history = git(name,["log","-64","--no-merges","--no-show-signature","--no-notes","--no-decorate",
-                    "--no-color","--no-renames","--no-ext-diff","--no-textconv","--name-only","--diff-filter=AM",
-                    "--format=%x00%H","refs/remotes/origin/HEAD","--"]) else { return [] }
+                guard let history = inventory(name,pathsOnly:true) else { return [] }
                 for entry in history.split(separator:"\0") {
                     let lines = entry.split(separator:"\n")
                     guard let sha = lines.first, sha.wholeMatch(of:#/[a-f0-9]{40}/#) != nil else { return [] }
@@ -255,9 +335,96 @@ public enum WorkEvidence {
                 return []
             }
             limitation = nil
+            matched = hit
             let reason = "Possible project match for " + terms.sorted().joined(separator:", ") + ". Changed " +
                 hit.files[0] + ". Speaker, exact change and delivery unverified."
             return [("Git \(hit.name) @ \(hit.sha.prefix(8))",reason)] + architecture(hit,names:[hit.name])
+        }
+
+        // A commit on a side branch can be a tiny fix in a much larger change.
+        // Confirm actual membership, not just a newer merge with a similar name.
+        func enclosingMerge(_ change: Change, head: String) -> String? {
+            guard change.sha != head,
+                  let ancestry = git(change.name,["rev-list","--merges","-256","--ancestry-path",change.sha+".."+head,"--"]),
+                  !ancestry.isEmpty,
+                  let main = git(change.name,["rev-list","--first-parent","--merges","-128",head,"--"]) else { return nil }
+            let ancestors = Set(ancestry.split(separator:"\n"))
+            guard let merge = main.split(separator:"\n").last(where:ancestors.contains).map(String.init),
+                  merge.wholeMatch(of:#/[0-9a-f]{40}/#) != nil,
+                  let side = git(change.name,["rev-list","-512",merge+"^1.."+merge,"--"]),
+                  side.split(separator:"\n").contains(Substring(change.sha)) else { return nil }
+            return merge
+        }
+
+        func trace(_ change: Change, head: String, names: [String], catalog: [String]) -> [(String,String)] {
+            let repo = change.name
+            let allowed = trusted(names,catalog:catalog,families:[])
+            guard allowed.contains(repo), revision(repo) == head else { return [] }
+            let merge = enclosingMerge(change,head:head)
+            let ref = merge ?? change.sha
+            guard let files = git(repo,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
+                                        "--no-textconv","--name-status","--diff-filter=AM"] +
+                                  (merge == nil ? [ref] : [ref+"^1",ref]) + ["--"]) else { return [] }
+            let candidates = files.split(separator:"\n").compactMap { row -> String? in
+                let path = String(row.dropFirst(2))
+                guard row.hasPrefix("A\t"), safePath(path),
+                      path.contains(#/(?:/api/.*?/route\.[jt]s|/(?:views|routes|controllers|handlers)[^/]*\.(?:py|rb|go|ts|js|php))$/#) else { return nil }
+                let components = path.split(separator:"/")
+                for file in change.files.prefix(3) {
+                    let source = file.split(separator:"/")
+                    let shared = zip(components,source).prefix(while:{ $0 == $1 }).count
+                    let left = featureTerms(source.dropFirst(shared).joined(separator:"/"))
+                    let right = featureTerms(components.dropFirst(shared).joined(separator:"/"))
+                    if !left.isDisjoint(with:right) { return path }
+                }
+                return nil
+            }
+            let description = merge == nil ? "Same commit" : "Wider merge containing the matched edit, individual authorship unknown"
+            var best: (path:String, fact:String, score:Int)?
+            for path in candidates.prefix(5) {
+                guard let code = git(repo,["cat-file","blob",ref+":"+path]) else { continue }
+                let methods = Set(code.matches(of:#/(?:function\s+|def\s+|@router\.)(?i:(get|put|post|patch|delete))\s*\(/#).map { $0.1.uppercased() })
+                guard !methods.isEmpty else { continue }
+                let header = code.prefix(1200).lowercased()
+                let notes = header.split(whereSeparator:{ ".!?\n".contains($0) }).filter {
+                    !$0.contains(#/\b(?:no|not|never|without|replaces?|replaced|formerly|previously|removed|instead|unlike|obsolete|deprecated)\b/#)
+                }
+                let temporary = notes.contains { $0.contains(#/\b(?:in[- ]memory|memory only|own memory|reset demo|temporary storage)\b/#) }
+                let demo = notes.contains { $0.contains(#/\b(?:proto-fake|prototype|mock data|fake route)\b/#) }
+                let supported: Set<String> = ["save","create","update","move","change","transfer","undo","cancel","approve","reject","delete","reset","assign","send","archive","restore","submit","publish","edit","skip","merge","reassign","schedule","withdraw","refund","return","reopen"]
+                let qualifiers = Set(["admin","manager","owner","supervisor","user","agent","guest","staff","team"])
+                    .union(path.lowercased().split(whereSeparator:{ !$0.isLetter }).map(String.init))
+                let actions = Set(code.matches(of:#/\bcase\s+['"]([a-z]+(?:[_-][a-z]+)*)['"]\s*:/#).compactMap { match -> String? in
+                    let words = match.1.split(whereSeparator:{ $0 == "_" || $0 == "-" }).map(String.init)
+                    guard words.contains(where:supported.contains),
+                          words.allSatisfy({ supported.contains($0) || qualifiers.contains($0) }) else { return nil }
+                    return words.joined(separator:" ")
+                }).sorted().prefix(6)
+                var fact = "\(description). Added \(path) with \(methods.sorted().joined(separator:", "))."
+                if !actions.isEmpty { fact += " Action branches include \(actions.joined(separator:", "))." }
+                if demo { fact += " Header mentions a prototype or simulated data." }
+                if temporary { fact += " Header mentions in memory storage." }
+                if code.contains(#/\b(?:isSupervisor|isAdmin|hasPermission|requirePermission|permission_required|authorize)\b/#) {
+                    fact += " Contains a role or permission reference."
+                }
+                let score = actions.count
+                if score > best?.score ?? -1 { best = (path,fact,score) }
+            }
+            guard let best, active else { return [] }
+            var facts = [("Change \(repo) @ \(ref.prefix(8))",best.fact + " Runtime unverified.")]
+            if let range = best.path.range(of:"/api/"), let family = MeetingContext.key(for:repo) {
+                let suffix = String(best.path[range.lowerBound...])
+                for peer in allowed where peer != repo && MeetingContext.key(for:peer) == family {
+                    guard let sha = revision(peer), let paths = tree(peer,sha,matching:["/api/"]),
+                          paths.contains(where:{ $0.contains("/api/") && $0.hasSuffix("/route.ts") }) else { continue }
+                    let exact = paths.contains(where:{ $0.hasSuffix(suffix) })
+                    let result = exact ? "exact route file found" : "no exact route file found"
+                    facts.append(("Comparison \(peer) @ \(sha.prefix(8))",
+                                  "\(suffix): \(result) in this snapshot. Other implementations, behavior and deployment unknown."))
+                    if facts.count == 3 { break }
+                }
+            }
+            return active && revision(repo) == head ? facts : []
         }
 
         func architecture(_ first: Change, names: [String]) -> [(String,String)] {

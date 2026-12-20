@@ -149,7 +149,7 @@ public struct Coach {
         }
     }
 
-    static func repeats(_ text: String, question: String) -> Bool {
+    public static func repeats(_ text: String, question: String) -> Bool {
         let incoming = tokens(text), expected = tokens(question)
         guard !expected.isEmpty else { return false }
         if incoming == expected { return true }
@@ -181,9 +181,9 @@ public struct Coach {
         return true
     }
 
-    public static func natural(_ question: String) -> Bool {
+    public static func natural(_ question: String, wordLimit: Int = 24) -> Bool {
         let text = question.lowercased()
-        return question.split(whereSeparator:\.isWhitespace).count <= 24 &&
+        return question.split(whereSeparator:\.isWhitespace).count <= wordLimit &&
             !["concrete test","production save","validate one","save path","partly completed run","what prevents a duplicate","integration risk"].contains(where:text.contains)
     }
 

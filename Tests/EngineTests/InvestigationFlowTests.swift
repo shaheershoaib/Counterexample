@@ -31,6 +31,147 @@ final class InvestigationFlowTests: XCTestCase {
 
     private let paired = "SAY: A single order status can hide a partial delivery.\nThe order has only one status [R2].\nWHY: If the first box marks the order delivered, the second box could stop showing as outstanding."
 
+    func testAdditionalEvidenceCannotDelayOrReplaceTheFirstPoint() async throws {
+        for action in ["complete","withdraw","interrupt","invalid","spoof","off"] {
+            let desk = Desk(), run = desk.models.live
+            desk.manual = true
+            desk.retaining = false
+            desk.models.search = action == "off" ? .off : .automatic
+            desk.models.liveEnabled = true
+            var pending: CheckedContinuation<String,Never>?
+            let first = "A single flag can hide an available leg of the trip."
+            let detail = "Seats on the last leg can still be sold separately."
+            var sent = 0
+            run.perform = { _,_,_,prompt in
+                sent += 1
+                if prompt.contains("[R2]") {
+                    return await withCheckedContinuation { pending = $0 }
+                }
+                return "SAY: \(first)\nThe schedule displays a single flag [R1]."
+            }
+            let turn = UUID()
+            run.advise(desk.models,preview:"Trip availability [A]",material:ReviewMaterial(work:{
+                WorkEvidence.Snapshot([("Schedule","A single flag")],investigate:{
+                    try? await Task.sleep(for:.milliseconds(30))
+                    return [("Inventory","Separate reservations per leg")]
+                })
+            },turnID:turn))
+            for _ in 0..<80 where pending == nil && run.busy { try await Task.sleep(for:.milliseconds(8)) }
+            XCTAssertEqual(run.spokenLine,first)
+            XCTAssertEqual(sent,action == "off" ? 1 : 2)
+            if action == "off" { continue }
+            XCTAssertTrue(run.busy)
+            XCTAssertTrue(run.checkingExample)
+            XCTAssertNotNil(run.firstLineMS)
+            if action == "withdraw" { desk.models.liveEnabled = false }
+            if action == "interrupt" { run.cancel() }
+            pending?.resume(returning:"SAY: \(detail)\nThe last leg has its own reservation " + (action == "invalid" ? "[R8]." : action == "spoof" ? "[A] [R2]." : "[R2]."))
+            try await settle(run)
+            XCTAssertFalse(run.checkingExample)
+            if action == "withdraw" { XCTAssertNil(run.advice(for:turn)); continue }
+            let advice = try XCTUnwrap(run.advice(for:turn))
+            XCTAssertEqual(advice.line,first)
+            XCTAssertEqual(advice.investigation?.line,action == "complete" ? detail : nil)
+            if action == "complete" {
+                XCTAssertTrue(advice.investigation?.reason.contains("[R2]") == true)
+                XCTAssertEqual(advice.evidence.count,2)
+            }
+        }
+    }
+
+    func testOnlyTheNewSourceRevealsAnException() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.manual = true
+        desk.retaining = false
+        desk.models.liveEnabled = true
+        desk.manualSources = [("Policy","Concert tickets for student groups require manual approval.")]
+        desk.meeting.coach.add("Concert tickets can be booked online.",source:"FAQ")
+        run.perform = { _,_,_,prompt in
+            if prompt.contains("[D1]") {
+                return "SAY: A student group would still need approval after booking.\nThe policy requires manual approval for groups [D1]."
+            }
+            return "PASS"
+        }
+        desk.hear("All concert tickets can be confirmed online immediately.")
+        try await settle(run)
+        XCTAssertEqual(run.requests.count,2)
+        XCTAssertTrue(run.spokenLine?.contains("student group") == true)
+        XCTAssertTrue(run.recommendation.contains("[D1]"))
+        XCTAssertFalse(run.quiet)
+        XCTAssertNil(run.investigation)
+    }
+
+    func testSpokenCorrectionCancelsAnExampleAlreadyInFlight() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.manual = true
+        desk.retaining = false
+        desk.models.liveEnabled = true
+        desk.manualSources = [("Rules","New concert tickets allow late refunds for gifts.")]
+        desk.meeting.coach.add("Concert tickets cannot be refunded after the show.",source:"FAQ")
+        var pending: CheckedContinuation<String,Never>?
+        run.perform = { _,_,_,prompt in
+            if prompt.contains("[D1]") { return await withCheckedContinuation { pending = $0 } }
+            return "ASK: Are gifts also excluded from refunds?\nThe FAQ gives a single cutoff [A]."
+        }
+        desk.hear("Concert tickets never allow late refunds.",speaker:.others)
+        let id = try XCTUnwrap(desk.meeting.turns.last?.id)
+        for _ in 0..<100 where pending == nil { try await Task.sleep(for:.milliseconds(10)) }
+        XCTAssertNotNil(pending)
+        desk.hear("Not anymore.",speaker:.others)
+        pending?.resume(returning:"SAY: A gift may qualify for a later refund.\nThe rules make an exception [D1].")
+        try await settle(run)
+        XCTAssertNil(run.advice(for:id)?.investigation)
+        XCTAssertNotEqual(run.turnID,id)
+    }
+
+    func testEarlierStatementVisibleWhileWaitingForAnUnrelatedDomainReview() async throws {
+        for speaker in [Speaker.typed,.others] {
+            let desk = Desk(), run = desk.models.live
+            desk.retaining = false
+            desk.manual = true
+            desk.models.liveEnabled = true
+            run.perform = { _,_,_,_ in "PASS" }
+            desk.hear("A family pass can include several guests on one ticket.",speaker:speaker)
+            try await settle(run)
+            desk.hear("We can count guests by scanning one family pass.",speaker:speaker)
+            XCTAssertTrue(run.busy)
+            XCTAssertTrue(run.earlier?.contains("several guests") == true)
+            XCTAssertTrue(run.evidence.isEmpty)
+            try await settle(run)
+            XCTAssertNil(run.earlier)
+            desk.hear("We can use the monthly revenue forecast.",speaker:speaker)
+            XCTAssertNil(run.earlier)
+            desk.models.liveEnabled = false
+            XCTAssertNil(run.earlier)
+        }
+    }
+
+    func testDeeperCaseUsesAnotherRelevantSourceOutsideSoftware() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.manual = true
+        desk.retaining = false
+        desk.models.liveEnabled = true
+        desk.manualSources = [("Handbook","Refunds for concert tickets may go to a gift recipient.\nPayroll approvals require signatures.")]
+        desk.meeting.coach.add("Concert tickets allow refunds until the show.",source:"FAQ")
+        run.perform = { _,_,_,prompt in
+            XCTAssertFalse(prompt.contains("Payroll"))
+            if prompt.contains("[D1]") {
+                XCTAssertTrue(prompt.contains("gift recipient"))
+                return "SAY: The gift recipient could receive the refund instead of the buyer.\nThe handbook allows both [D1]."
+            }
+            return "ASK: Who receives a refund for a ticket bought as a gift?\nThe policy specifies when refunds are allowed [A]."
+        }
+        desk.hear("All concert ticket refunds should go to the buyer.")
+        try await settle(run)
+        XCTAssertEqual(run.requests.count,2)
+        XCTAssertTrue(run.investigation?.line.contains("gift recipient") == true)
+        XCTAssertTrue(run.sources.isEmpty)
+        XCTAssertEqual(run.evidence.count,2)
+        desk.models.liveEnabled = false
+        XCTAssertNil(run.investigation)
+        XCTAssertTrue(run.evidence.isEmpty)
+    }
+
     func testPreparedExplanationIsImmediateAndBoundToOneTurn() async throws {
         for speaker in [Speaker.typed,.others] {
             for mark in [true,false] {
