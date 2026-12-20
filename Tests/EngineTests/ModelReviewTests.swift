@@ -2,6 +2,12 @@ import XCTest
 @testable import Engine
 
 final class ModelReviewTests: XCTestCase {
+    func testLiveReasoningUsesSameDecisionCriteriaAcrossTopics() {
+        let prompts = ["We should replace our host.", "We can ship every UI update immediately.", "Our last venue sold out, so this one will too."]
+            .map { ModelReview.preview(claim:$0,evidence:[],live:true).components(separatedBy:"\nClaim\n").first }
+        XCTAssertEqual(Set(prompts).count,1)
+    }
+
     func testExactPreviewAndProviderIsolation() async throws {
         let edited = "Evaluate what this prototype tested."
         for provider in [ModelReview.Provider.openAI,.anthropic] {

@@ -15,6 +15,7 @@ public enum WorkEvidence {
         let date: String
         let sha: String
         let files: [String]
+        var added: Set<String> = []
     }
 
     public static func inspect(root: URL, claim: String, project: String?, repositories: [String]) async -> [(String,String)] {
@@ -47,7 +48,7 @@ public enum WorkEvidence {
         guard !external(claim) else { return Snapshot([],limitation:"The work was described as external.") }
         let worker = Task.detached(priority:.userInitiated) {
             let start = DispatchTime.now()
-            var lookup = Lookup(root:root,deadline:live ? start + .milliseconds(1200) : .now() + .seconds(3))
+            var lookup = Lookup(root:root,live:live,deadline:live ? start + .milliseconds(1200) : .now() + .seconds(3))
             let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
             let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
@@ -88,6 +89,7 @@ public enum WorkEvidence {
     private struct Lookup {
         let executable = WorkEvidence.gitExecutable()
         let root: URL
+        let live: Bool
         let deadline: DispatchTime
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
 
@@ -102,8 +104,9 @@ public enum WorkEvidence {
             let folders = MeetingContext.projects(root:root)
             guard active else { return [] }
             // The remote catalog can be missing or partial. A named local family still limits author matches.
-            let families = MeetingContext.identifiers(in:input,projects:folders)
-            guard project != nil || families.count <= 1 else {
+            let catalogNames = catalog.compactMap { $0.split(separator:"/").last.map(String.init) }
+            let families = MeetingContext.identifiers(in:input,projects:folders + catalogNames)
+            guard project != nil || families.count <= 1 || (live && !catalog.isEmpty) else {
                 limitation = "Several projects match. Choose a project to narrow the search."
                 return []
             }
@@ -111,7 +114,7 @@ public enum WorkEvidence {
                 .trimmingCharacters(in:.whitespaces).lowercased()
             let byName = Dictionary(grouping:catalog.map { $0.lowercased() }) { String($0.split(separator:"/").last ?? "") }
             let names = folders.filter { name in
-                if project == nil, let family = families.first, MeetingContext.key(for:name) != family { return false }
+                if project == nil, !families.isEmpty, !families.contains(MeetingContext.key(for:name) ?? "") { return false }
                 let matches = byName[name.lowercased()] ?? []
                 guard active, name.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/#) != nil,
                       catalog.isEmpty || matches.count == 1,
@@ -146,13 +149,15 @@ public enum WorkEvidence {
                     matches += 1
                     guard matches <= 6 else { break }
                     guard let paths = git(name,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
-                            "--no-textconv","--name-only","--diff-filter=AM",fields[0],"--"]) else { return [] }
-                    let ui = paths.split(separator:"\n").map(String.init).filter { path in
+                            "--no-textconv","--name-status","--diff-filter=AM",fields[0],"--"]) else { return [] }
+                    let edits = paths.split(separator:"\n").filter { $0.hasPrefix("A\t") || $0.hasPrefix("M\t") }
+                    let ui = edits.map { String($0.dropFirst(2)) }.filter { path in
                         path.contains(#/(?i)\.(tsx|jsx|vue|svelte|css|scss|html|swift|dart)$/#) && safePath(path) &&
                         (words.isDisjoint(with:["prototype","mockup","demo"]) || (name + "/" + path).contains(#/(?i)\b(prototype|demo|mockup|studio)\b/#))
                     }
                     if !ui.isEmpty {
-                        changes.append(Change(name:name,author:fields[2],date:fields[1],sha:fields[0],files:ui))
+                        changes.append(Change(name:name,author:fields[2],date:fields[1],sha:fields[0],files:ui,
+                                              added:Set(edits.filter { $0.first == "A" }.map { String($0.dropFirst(2)) })))
                     }
                 }
             }
@@ -170,12 +175,37 @@ public enum WorkEvidence {
             limitation = nil
             var result: [(String,String)] = []
             for change in changes.prefix(2) {
-                let paths = change.files.prefix(2).joined(separator:", ")
+                let paths = change.files.prefix(2).map { path in
+                    live ? (change.added.contains(path) ? "added " : "modified ") + path : path
+                }.joined(separator:", ")
                 let matched = change.author.split(separator:" ").first ?? ""
+                let delta = live && result.isEmpty ? markupDelta(change) : ""
                 result.append(("Git \(change.name) @ \(change.sha.prefix(8))",
-                               "\(change.date) author match \(matched) changed UI files including \(paths). Sample only. Effort unknown."))
+                               "\(change.date) author match \(matched) changed UI files including \(paths).\(delta) Sample only. Effort unknown."))
             }
             return result + architecture(first,names:names)
+        }
+
+        // Report only fixed vocabulary from changed lines. No patch text leaves the lookup.
+        func markupDelta(_ change: Change) -> String {
+            guard let patch = git(change.name,["diff-tree","--root","-r","-p","--no-commit-id","--no-renames",
+                "--no-ext-diff","--no-textconv","--unified=0",change.sha,"--"] + change.files.prefix(2)) else { return "" }
+            var before = Set<String>(), after = Set<String>()
+            for row in patch.split(separator:"\n") where row.first == "+" || row.first == "-" {
+                guard active else { return "" }
+                guard row.count < 1500, let tag = row.firstMatch(of:#/<(button|select|option|input|form|label|dialog|textarea|table|div|span|a|ul|li|nav|section)(?=[\s/>]|$)([^<>]*)/#) else { continue }
+                let role = tag.2.firstMatch(of:#/\srole=["'](button|listitem|list|tab|tablist|dialog|switch|checkbox|menuitem|menu|alert|status|option|navigation|row|grid|link)["']/#)
+                guard role != nil || !["a","div","span","li","ul","section"].contains(String(tag.1)) else { continue }
+                let fact = String(tag.1) + (role.map { " with role " + $0.1 } ?? "")
+                if row.first == "+" { after.insert(fact) } else { before.insert(fact) }
+            }
+            let removed = before.subtracting(after).sorted().prefix(2)
+            let added = after.subtracting(before).sorted().prefix(2)
+            guard !removed.isEmpty || !added.isEmpty else { return "" }
+            var detail = " Markup in changed lines only."
+            if !removed.isEmpty { detail += " Removed lines: " + removed.joined(separator:", ") + "." }
+            if !added.isEmpty { detail += " Added lines: " + added.joined(separator:", ") + "." }
+            return detail
         }
 
         // Rank paths locally. Never turn a similar feature into an author or a meeting link.

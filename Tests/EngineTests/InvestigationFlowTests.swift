@@ -29,6 +29,100 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(run.busy)
     }
 
+    func testLiveExplanationSurvivesAcknowledgementAndRaisedSuggestion() async throws {
+        for marked in [false,true] {
+            let desk = Desk(), run = desk.models.live
+            desk.retaining = false
+            desk.manual = true
+            desk.models.liveEnabled = true
+            let line = "A half empty room still costs us the full rental fee."
+            var prompts = [String]()
+            run.perform = { _,_,_,prompt in
+                prompts.append(prompt)
+                return "SAY: \(line)\nRent stays fixed when attendance drops."
+            }
+            desk.hear("Hiring a larger room will always increase our margin.")
+            try await settle(run)
+            if marked { desk.asked() }
+            desk.hear("Okay")
+            desk.hear("Why?")
+            try await settle(run)
+            XCTAssertEqual(prompts.count,2)
+            XCTAssertTrue(prompts.last?.contains(line) == true)
+            XCTAssertEqual(prompts.last?.contains("not confirmed spoken"),!marked)
+            XCTAssertTrue(run.quiet)
+        }
+    }
+
+    func testLiveReasoningRetainsComparisonForWhyWithoutClaimingItWasSaid() async throws {
+        for speaker in [Speaker.typed,.others] {
+            let desk = desk(), run = desk.models.live
+            desk.repositories += ["org/maple-api","org/rose-web"]
+            desk.updateCatalog([])
+            desk.manual = speaker == .typed
+            desk.models.liveEnabled = true
+            var prompts = [String](), searches = [String]()
+            let start = "Morgan made a UI change quickly so all changes in Birch or Maple are simple."
+            let line = "The demo shows sample bookings, so saving changes may take longer."
+            desk.inspectWork = { [facts] _,text,project,repos in
+                XCTAssertNil(project)
+                if text.hasPrefix("New topic") {
+                    XCTAssertFalse(text.contains("Morgan"))
+                    return []
+                }
+                XCTAssertEqual(repos,["example/birch-studio","example/birch-web","org/maple-api"])
+                searches.append(text)
+                return facts
+            }
+            run.perform = { _,_,_,prompt in
+                prompts.append(prompt)
+                if prompts.count == 1 { return "SAY: \(line)\nThe schedule uses a fake route [R2]." }
+                if prompts.count == 2 { return "SAY: An overlapping reservation could look free until the server checks it.\nThe fake route cannot establish real availability [R2]." }
+                return "PASS"
+            }
+            desk.hear(start,speaker:speaker)
+            try await settle(run)
+            desk.hear(speaker == .typed ? "Morgan asked why?" : "Why?",speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(prompts.count,2)
+            XCTAssertEqual(searches.count,2)
+            XCTAssertTrue(searches.last?.contains(start) == true)
+            let prompt = try XCTUnwrap(prompts.last)
+            XCTAssertTrue(prompt.contains("birch, maple"))
+            XCTAssertTrue(prompt.contains(line))
+            XCTAssertTrue(prompt.contains("not confirmed spoken"))
+            XCTAssertTrue(prompt.contains("[R2]"))
+            XCTAssertTrue(desk.wording.contains("overlapping"))
+            XCTAssertNil(desk.project)
+            desk.hear("New topic: our suppliers are changing their shipping dates.",speaker:speaker)
+            try await settle(run)
+            XCTAssertFalse(prompts.last?.contains(line) == true)
+            XCTAssertFalse(prompts.last?.contains(start) == true)
+        }
+    }
+
+    func testLiveReasoningDoesNotEchoEarlierAdviceOrTreatItAsTestimony() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.retaining = false
+        desk.manual = true
+        desk.models.liveEnabled = true
+        var requests = [String]()
+        let line = "Lower rent could still cost more if customers stop visiting."
+        run.perform = { _,_,_,prompt in
+            requests.append(prompt)
+            return "SAY: \(line)\nThe comparison ignores lost sales."
+        }
+        desk.hear("The new store has lower rent so moving saves money.")
+        try await settle(run)
+        desk.hear("How so?")
+        try await settle(run)
+        XCTAssertEqual(requests.count,2)
+        XCTAssertTrue(requests.last?.contains(line) == true)
+        XCTAssertTrue(desk.wording.isEmpty)
+        XCTAssertTrue(run.quiet)
+        XCTAssertEqual(desk.meeting.exchange?.question ?? "","")
+    }
+
     func testCheckFollowsSelectedModelOnlyOnExplicitInvestigation() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
@@ -1037,12 +1131,22 @@ final class InvestigationFlowTests: XCTestCase {
         desk.hear("We are talking about the booking refund approval changes on their end.")
         try await settle(desk)
         XCTAssertTrue(desk.models.live.evidence.isEmpty)
+        desk.hear("The team walked through the entire process.")
+        try await settle(desk)
+        desk.hear("There were several people at the walkthrough.")
+        try await settle(desk)
         desk.hear("The booking refund approval workflow took just a few hours.")
         try await settle(desk)
         let prompt = try XCTUnwrap(desk.models.live.requests.last)
         XCTAssertTrue(prompt.contains("The change was reported on another system."))
         XCTAssertFalse(prompt.contains("Marigold"))
         XCTAssertFalse(prompt.contains("LOOKUP"))
+        desk.hear("Why?")
+        try await settle(desk)
+        let follow = try XCTUnwrap(desk.models.live.requests.last)
+        XCTAssertFalse(follow.contains("Marigold"))
+        XCTAssertFalse(follow.contains("LOOKUP"))
+        XCTAssertTrue(follow.contains("The change was reported on another system."))
     }
 
     func testAutomaticProviderOnNewTypedAndAudioSessions() async throws {

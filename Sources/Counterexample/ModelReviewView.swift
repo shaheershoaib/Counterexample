@@ -111,6 +111,7 @@ final class ReviewSettings: ObservableObject {
 struct ReviewMaterial {
     var documents: [(String,String)] = []
     var evidenceCount = 0
+    var previousSuggestion: String?
     var work: (() async -> WorkEvidence.Snapshot)?
     var turnID: UUID?
     var passages: [String] = []
@@ -374,8 +375,11 @@ final class ReviewRun: ObservableObject {
                     let work = Set(sources.indices.map { "[R\($0 + 1)]" })
                     if live {
                         let advice = try ModelReview.liveAssessment(result,citations:citations,work:work)
-                        line = advice.line
-                        result = advice.answer
+                        let repeated = advice.line.map { line in
+                            material.previousSuggestion?.caseInsensitiveCompare(line) == .orderedSame
+                        } ?? false
+                        line = repeated ? nil : advice.line
+                        result = repeated ? "" : advice.answer
                         quiet = result.isEmpty
                         Logger(subsystem:"local.counterexample.meetings",category:"review")
                             .info("live review ms=\(Int(-started.timeIntervalSinceNow * 1000)) requests=\(self.requests.count) gitTimeout=\(self.workTimedOut)")
@@ -453,7 +457,7 @@ struct AdvisorSettings: View {
                         Button("Choose folder…") { desk.chooseWorkRoot() }
                     }
                 }
-                Text("Investigate and Live can share matching Git author names, revisions, file paths and architecture details from this folder. Text only skips it.")
+                Text("Investigate and Live can share matching Git author names, revisions, file paths, markup changes and architecture details from this folder. Text only skips it.")
                     .font(.callout).foregroundStyle(.secondary)
                 Divider()
                 Text("Send to " + settings.provider.rawValue).font(.headline)

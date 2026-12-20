@@ -88,7 +88,15 @@ final class Desk: ObservableObject {
         }
         if project == nil || !projects.contains(where:{ $0.lowercased() == project?.lowercased() }) {
             let keys = MeetingContext.identifiers(in:claim,projects:projects)
-            guard keys.count <= 1 else { return nil }
+            if keys.count > 1 {
+                guard live, project == nil else { return nil }
+                let matches = repositories.filter { path in
+                    guard let name = path.split(separator:"/").last,
+                          let key = MeetingContext.key(for:String(name)) else { return false }
+                    return keys.contains(key)
+                }
+                return matches.isEmpty ? nil : lookup(nil,matches)
+            }
             // A client name can narrow trusted Git clones without linking any meeting history.
             if let family = project ?? keys.first {
                 guard keys.isEmpty || keys.contains(family.lowercased()) else { return nil }
@@ -107,19 +115,21 @@ final class Desk: ObservableObject {
         let picker = NSOpenPanel()
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
-        picker.message = "Choose a parent folder of Git repositories. Reviews can share matching names, revisions, file paths and architecture facts. No raw patches."
+        picker.message = "Choose a parent folder of Git repositories. Reviews can share matching names, revisions, file paths, markup changes and architecture facts. No raw patches."
         picker.prompt = "Use this folder"
         if picker.runModal() == .OK { workRoot = picker.url }
     }
     @Published var showingSettings = false
 
     func investigateCue() {
+        var text: String
         if let exchange = meeting.exchange {
-            receive(Selection(text:([exchange.claim] + exchange.context).joined(separator:"\n"),notice:nil))
+            text = ([exchange.claim] + exchange.context).joined(separator:"\n")
         } else if let cue = meeting.cue {
-            let text = externalWork ? (meeting.context + [cue.trigger]).joined(separator:"\n") : cue.trigger
-            receive(Selection(text:text,notice:nil))
-        }
+            text = cue.trigger
+        } else { return }
+        if externalWork && !WorkEvidence.external(text) { text = "Scope: on their end.\n" + text }
+        receive(Selection(text:text,notice:nil))
     }
 
     var livePreview: String {
@@ -132,25 +142,48 @@ final class Desk: ObservableObject {
         return ([exchange.claim] + exchange.context.filter { $0.hasPrefix("Reply: ") }).joined(separator:"\n")
     }
 
-    var externalWork: Bool {
-        let claim = meeting.exchange?.claim ?? meeting.cue?.trigger ?? ""
-        let turns = meeting.exchange?.context ?? meeting.context
-        return WorkEvidence.external(([claim] + turns + [meeting.turns.last?.text ?? ""]).joined(separator:"\n"))
-    }
+    var externalWork: Bool { meeting.externalWork }
 
     private var reviewHits: [Passage] {
         externalWork ? [] : meeting.cue?.hits ?? []
     }
 
+    private var previousSuggestion: String? {
+        guard meeting.wantsExplanation, !externalWork, let id = meeting.explanationTarget,
+              let advice = models.live.advice(for:id), !advice.raised else { return nil }
+        return advice.line
+    }
+
     private func meetingPreview(automatic: Bool) -> String {
+        if automatic, let cue = meeting.cue {
+            let exchange = meeting.exchange
+            let turns = exchange?.context ?? meeting.liveContext
+            let hits = reviewHits.map { $0.source + " · " + $0.text }
+            var preview = ModelReview.preview(claim:exchange?.claim ?? cue.trigger,evidence:hits,
+                                              conversation:turns,live:true,external:externalWork)
+            if meeting.wantsExplanation {
+                preview += "\nThe latest turn asks for an explanation. Give the missing causal step and a different concrete consequence."
+                if let line = previousSuggestion {
+                    preview += "\nPrior private suggestion (not confirmed spoken, not evidence): " + line
+                }
+            }
+            if !holdContext, !externalWork, project == nil {
+                let keys = MeetingContext.identifiers(in:workClaim,projects:projects).sorted()
+                if !keys.isEmpty {
+                    preview += "\nPossible project names in the conversation: " + keys.prefix(12).joined(separator:", ")
+                    preview += ". Interpret acronyms in context. Comparison targets do not identify where the work happened."
+                }
+            }
+            return preview
+        }
         if let exchange = meeting.exchange {
             let hits = reviewHits.map { $0.source + " · " + $0.text }
-            return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context,live:automatic)
+            return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context,live:automatic,external:externalWork)
         }
         guard let cue = meeting.cue else { return "" }
         let context = meeting.context.map { "Earlier in this meeting: " + $0 }
         let sources = reviewHits.map { $0.source + " · " + $0.text }
-        return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context,live:automatic)
+        return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context,live:automatic,external:externalWork)
     }
     private var advising: Bool {
         models.liveEnabled && models.canAdvise && !example && !replaying && !ended
@@ -160,7 +193,7 @@ final class Desk: ObservableObject {
         let turn = meeting.cueTurn?.id, scope = current.project, token = session
         let context = workClaim, outside = externalWork
         let off = outside || (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
-        return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,
+        return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,previousSuggestion:previousSuggestion ?? (meeting.wantsExplanation ? meeting.exchange?.question : nil),
                               work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
                               passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }
