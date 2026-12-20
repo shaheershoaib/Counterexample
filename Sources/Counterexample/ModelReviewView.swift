@@ -27,12 +27,12 @@ final class ReviewSettings: ObservableObject {
             revoke()
         }
     }
-    let live = ReviewRun()
+    let live = ReviewRun(coaching:true)
     let checkRun = ReviewRun()
-    @Published var liveEnabled = false { didSet { if !liveEnabled { live.cancel() } } }
+    @Published var liveEnabled = false { didSet { if !liveEnabled { live.withdraw() } } }
     private(set) var authorization = UUID()
     var canAdvise: Bool {
-        provider != .apple && ready && search != .preview
+        provider == .apple || (ready && search != .preview)
     }
 
     var ready: Bool {
@@ -81,8 +81,20 @@ final class ReviewSettings: ObservableObject {
 struct ReviewMaterial {
     var documents: [(String,String)] = []
     var evidenceCount = 0
-    var work: (() async -> [(String,String)])?
+    var work: (() async -> WorkEvidence.Snapshot)?
+    var turnID: UUID?
+    var passages: [String] = []
     var valid: @MainActor () -> Bool = { true }
+}
+
+// Ephemeral. Never serialize prompts or model output into meeting history.
+struct TurnAdvice {
+    let line: String?
+    let reason: String
+    let evidence: [String]
+    let limitation: String?
+    let status: String
+    var raised = false
 }
 
 @MainActor
@@ -101,11 +113,48 @@ final class ReviewRun: ObservableObject {
     @Published var draft: String?
     private var draftIsCurrent: (() -> Bool)?
     private var task: Task<Void,Never>?
-    var perform: (ModelReview.Provider,String,String,String) async throws -> String = { provider,model,key,preview in
-        try await ModelReview().review(provider:provider,model:model,apiKey:key,preview:preview)
+    @Published private(set) var history: [UUID:TurnAdvice] = [:]
+    @Published private(set) var turnID: UUID?
+    @Published private(set) var limitation: String?
+    @Published private(set) var passages: [String] = []
+    var evidence: [String] { passages + sources }
+    var perform: (ModelReview.Provider,String,String,String) async throws -> String
+
+    init(coaching: Bool = false) {
+        perform = { provider,model,key,preview in
+            try await ModelReview().review(provider:provider,model:model,apiKey:key,preview:preview,live:coaching)
+        }
     }
 
-    func cancel() {
+    func advice(for id: UUID) -> TurnAdvice? {
+        guard id == turnID else { return history[id] }
+        let status = busy ? "Reviewing…" : quiet ? "No pushback needed" : error
+        return TurnAdvice(line:spokenLine,reason:recommendation,evidence:evidence,limitation:limitation,
+                          status:status)
+    }
+
+    func withdraw() {
+        cancel()
+        history = [:]
+    }
+
+    func prune(to turns: [Turn]) {
+        guard turns.count >= 300 else { return }
+        let ids = Set(turns.map(\.id))
+        history = history.filter { ids.contains($0.key) }
+    }
+
+    func cancel(raised: Bool = false) {
+        if let id = turnID, var result = advice(for:id) {
+            if busy {
+                result = TurnAdvice(line:nil,reason:"",evidence:[],limitation:nil,status:"Review interrupted")
+            }
+            result.raised = raised
+            history[id] = result
+        }
+        turnID = nil
+        passages = []
+        limitation = nil
         task?.cancel()
         task = nil
         busy = false
@@ -142,10 +191,11 @@ final class ReviewRun: ObservableObject {
         cancel()
         guard settings.canAdvise, material.valid() else { return }
         guard ModelReview.shareable(preview) else {
-            error = "Potentially sensitive text. Use Review with AI to edit it first."
+            if self === settings.live { turnID = material.turnID }
+            error = "Potentially sensitive text. Edit the statement in Check before sharing."
             return
         }
-        let search = settings.search == .automatic && !material.documents.isEmpty
+        let search = settings.provider != .apple && settings.search == .automatic && !material.documents.isEmpty
         let live = self === settings.live
         let instructions = live ? "" : """
         Give your judgment first. Write ONE paragraph under eighty-five words with specific evidence, consequence and uncertainty. When work records are present, cite their exact labels next to relevant facts. Explain the strongest example instead of listing all sources. Leave dates and revision IDs in the source list. Place each label in separate brackets. Do not cite missing sources. Treat neighboring repositories as leads only. If no evidence supports a conclusion, say what is unknown.
@@ -162,8 +212,8 @@ final class ReviewRun: ObservableObject {
     }
 
     // A folder permission prompt can outlast the turn. Never join a stalled lookup.
-    private func liveWork(_ work: @escaping () async -> [(String,String)]) async -> [(String,String)]? {
-        let (stream, output) = AsyncStream<[(String,String)]>.makeStream()
+    private func liveWork(_ work: @escaping () async -> WorkEvidence.Snapshot) async -> WorkEvidence.Snapshot? {
+        let (stream, output) = AsyncStream<WorkEvidence.Snapshot>.makeStream()
         let lookup = Task { output.yield(await work()); output.finish() }
         let timeout = Task {
             try await Task.sleep(for:.milliseconds(1400))
@@ -183,6 +233,10 @@ final class ReviewRun: ObservableObject {
         let final = draft != nil
         if final && draftIsCurrent?() != true { cancel(); return }
         if !final { cancel() }
+        if live {
+            turnID = material.turnID
+            passages = material.passages
+        }
         guard !settings.containsKey(in:preview) else {
             error = "Remove the API key from the model ID or request."
             return
@@ -204,19 +258,23 @@ final class ReviewRun: ObservableObject {
                 try check()
                 var preview = preview
                 if automatic, let work = material.work {
-                    let records = live ? await liveWork(work) : await work()
+                    let snapshot = live ? await liveWork(work) : await work()
                     try check()
                     lookingUpWork = false
-                    workTimedOut = records == nil
+                    workTimedOut = snapshot == nil
                     searchedWork = !workTimedOut
-                    for (title,detail) in (records ?? []).prefix(7) {
+                    limitation = workTimedOut ? "Git lookup timed out. This review uses the available context." : snapshot?.limitation
+                    for (title,detail) in (snapshot?.records ?? []).prefix(7) {
                         let line = "[R\(sources.count + 1)] " + title + " · " + detail
                         guard ModelReview.shareable(line), !settings.containsKey(in:line),
                               preview.count + line.count <= 6480 else { continue }
                         sources.append(line)
                         preview += "\n" + line
                     }
-                    if sources.isEmpty { preview += "\nNo attributable repository evidence. State the limitation." }
+                    if sources.isEmpty {
+                        limitation = limitation ?? "No matching repository evidence was available."
+                        preview += "\nNo attributable repository evidence. Reason from the claim without guessing what was built."
+                    }
                 }
                 if provider != .apple { requests.append(preview) }
                 draft = nil
@@ -248,6 +306,9 @@ final class ReviewRun: ObservableObject {
                         return
                     }
                     guard ModelReview.shareable(follow) else { throw ModelReview.Failure.prompt }
+                    if live {
+                        passages += matches.split(separator:"\n").map(String.init).filter { $0.hasPrefix("[") }
+                    }
                     requests.append(follow)
                     result = try await perform(provider,model,key,follow)
                     try check()
@@ -384,7 +445,7 @@ struct AdvisorStatus: View {
                         .lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary)
                         .help(settings.provider.rawValue + " · " + settings.modelLabel)
                     Spacer()
-                    if !run.sources.isEmpty {
+                    if run !== settings.live && !run.sources.isEmpty {
                         Button("\(run.sources.count) sources") { showingSources = true }.popover(isPresented:$showingSources) {
                             ScrollView {
                                 VStack(alignment:.leading,spacing:12) {
@@ -404,10 +465,8 @@ struct AdvisorStatus: View {
                     }
                     if run.busy { Button("Cancel") { run.cancel() } }
                 }.buttonStyle(.borderless).controlSize(.small)
-                if run.workTimedOut {
-                    Text("Repository lookup took too long. Use Check for a deeper review.").foregroundStyle(.secondary)
-                } else if run.searchedWork && run.sources.isEmpty {
-                    Text("No changes verified. Check the folder, access and project selection.").foregroundStyle(.secondary)
+                if let limitation = run.limitation {
+                    Text(limitation).font(.callout).foregroundStyle(.secondary)
                 }
                 if !run.error.isEmpty { Text(run.error).foregroundStyle(.red).textSelection(.enabled) }
             }.font(.callout).fixedSize(horizontal:false,vertical:true)

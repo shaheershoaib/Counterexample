@@ -67,8 +67,11 @@ final class WorkEvidenceTests: XCTestCase {
     func testAmbiguitySelectionAndCancellation() async throws {
         try fixture(repos[0],files:["prototype/forms.tsx":""])
         try fixture(repos[3],files:["prototype/other.tsx":""],author:"Sam Grey")
-        let ambiguous = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
-        XCTAssertTrue(ambiguous.isEmpty)
+        let ambiguous = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        XCTAssertTrue(ambiguous.records.isEmpty)
+        XCTAssertTrue(ambiguous.limitation?.contains("More than one") == true)
+        let other = await WorkEvidence.inspect(root:root,claim:"Sam said we should move hosting.",project:"orchid-studio",repositories:repos)
+        XCTAssertTrue(other.isEmpty)
         let scoped = await WorkEvidence.inspect(root:root,claim:claim,project:"orchid-studio",repositories:repos)
         XCTAssertTrue(scoped.contains { $1.contains("forms.tsx") })
         XCTAssertFalse(scoped.contains { $1.contains("other.tsx") })
@@ -154,7 +157,12 @@ final class WorkEvidenceTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_CONNECTIONS"] == "1", let path = env["CHECK_WORK_ROOT"], let claim = env["CHECK_WORK_CLAIM"],
               let catalog = env["CHECK_WORK_REPOS"] else { throw XCTSkip("Local work sources require opt-in") }
-        let docs = await WorkEvidence.inspect(root:URL(fileURLWithPath:path),claim:claim,project:nil,repositories:catalog.components(separatedBy:","))
+        let start = ContinuousClock.now
+        let snapshot = await WorkEvidence.snapshot(root:URL(fileURLWithPath:path),claim:claim,project:nil,repositories:catalog.components(separatedBy:","),live:true)
+        print("Live lookup",start.duration(to:.now),"limited",snapshot.limitation != nil)
+        let docs = snapshot.records
+        let check = await WorkEvidence.inspect(root:URL(fileURLWithPath:path),claim:claim,project:nil,repositories:catalog.components(separatedBy:","))
+        XCTAssertEqual(check.count,docs.count)
         let expected = (env["CHECK_WORK_TERMS"] ?? "").split(separator:",")
         let facts = docs.map { $0 + " " + $1 }.joined()
         let matches = expected.filter { facts.contains($0) }.count

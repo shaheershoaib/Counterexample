@@ -3,6 +3,7 @@ import Engine
 
 struct Details: View {
     @ObservedObject var desk: Desk
+    @ObservedObject var run: ReviewRun
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -11,7 +12,7 @@ struct Details: View {
                 if desk.pane == .evidence && !desk.example {
                     if desk.indexing { ProgressView().controlSize(.small) }
                     else {
-                        if !desk.sourceNames.isEmpty {
+                        if !desk.sourceNames.isEmpty || !run.evidence.isEmpty {
                             Button("Clear sources") { desk.clearSources() }
                         }
                         Button("Add sources…") { desk.modal = .sources }
@@ -24,7 +25,7 @@ struct Details: View {
                 VStack(alignment: .leading, spacing: 12) {
                     switch desk.pane {
                     case .evidence:
-                        let hits = desk.meeting.cue?.hits ?? []
+                        let hits = run.turnID == nil ? desk.meeting.cue?.hits ?? [] : []
                         if desk.example {
                             Text("Fictional practice material. Start a new meeting to use your own sources.").foregroundStyle(.secondary)
                         } else if !desk.sourceNames.isEmpty {
@@ -34,7 +35,13 @@ struct Details: View {
                                 }
                             }
                         }
-                        if hits.isEmpty && !desk.indexing {
+                        if run.turnID != nil {
+                            if run.evidence.isEmpty && !run.busy { Text("Conversation only").font(.headline) }
+                            if let limitation = run.limitation { Text(limitation).foregroundStyle(.secondary) }
+                            ForEach(run.evidence,id:\.self) { item in
+                                Text(verbatim:item).font(.readingBody).lineSpacing(2).textSelection(.enabled)
+                            }
+                        } else if hits.isEmpty && !desk.indexing {
                             Text(desk.sourceNames.isEmpty && !desk.example ? "No sources in use. I can use the conversation alone or match a project when its name comes up." : "Matching excerpts will appear here when a question comes up.")
                         }
                         ForEach(hits) { hit in

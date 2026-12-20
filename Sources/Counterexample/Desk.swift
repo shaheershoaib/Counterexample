@@ -14,7 +14,7 @@ final class Desk: ObservableObject {
             check.resetResult()
         }
     }
-    var inspectWork: (URL,String,String?,[String]) async -> [(String,String)] = WorkEvidence.inspect
+    var inspectWork: ((URL,String,String?,[String]) async -> [(String,String)])?
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
@@ -22,8 +22,14 @@ final class Desk: ObservableObject {
         workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
     }
 
-    func workLookup(_ claim: String, project: String?) -> (() async -> [(String,String)])? {
+    func workLookup(_ claim: String, project: String?, live: Bool = false) -> (() async -> WorkEvidence.Snapshot)? {
         guard let root = workRoot else { return nil }
+        func lookup(_ scope: String?, _ repos: [String]) -> () async -> WorkEvidence.Snapshot {
+            { [inspectWork] in
+                if let inspectWork { return WorkEvidence.Snapshot(await inspectWork(root,claim,scope,repos)) }
+                return await WorkEvidence.snapshot(root:root,claim:claim,project:scope,repositories:repos,live:live)
+            }
+        }
         if project == nil || !projects.contains(where:{ $0.lowercased() == project?.lowercased() }) {
             let keys = MeetingContext.identifiers(in:claim,projects:projects)
             guard keys.count <= 1 else { return nil }
@@ -35,10 +41,10 @@ final class Desk: ObservableObject {
                     return MeetingContext.key(for:String(leaf)) == family.lowercased()
                 }
                 guard !repos.isEmpty else { return nil }
-                return { [inspectWork] in await inspectWork(root,claim,nil,repos) }
+                return lookup(nil,repos)
             }
         }
-        return { [inspectWork,repositories] in await inspectWork(root,claim,project,repositories) }
+        return lookup(project,repositories)
     }
 
     func chooseWorkRoot() {
@@ -81,11 +87,18 @@ final class Desk: ObservableObject {
             (meeting.exchange?.context ?? meeting.context)).joined(separator:"\n")
         let off = (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
         return ReviewMaterial(documents:manualSources + foundSources,evidenceCount:meeting.cue?.hits.count ?? 0,
-                              work:off ? nil : workLookup(context,project:project),valid:{ [weak self] in
+                              work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
+                              passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }
             return self.advising && self.session == token && self.current.project == scope &&
                 self.meeting.cueTurn?.id == turn
         })
+    }
+
+    var livePassages: [String] {
+        zip(ModelReview.labels,meeting.cue?.hits ?? []).map { code,hit in
+            "[\(code)] " + (hit.source + " · " + hit.text).prefix(200)
+        }
     }
 
     var liveMaterial: ReviewMaterial {
@@ -205,7 +218,7 @@ final class Desk: ObservableObject {
     var hasLiveSuggestion: Bool { meeting.cue != nil && !wording.isEmpty }
 
     var wording: String {
-        if advising { return models.live.spokenLine ?? "" }
+        if !example { return advising ? models.live.spokenLine ?? "" : "" }
         if showAlternative, let alternative { return alternative }
         return meeting.cue?.question ?? ""
     }
@@ -265,7 +278,11 @@ final class Desk: ObservableObject {
         let old = meeting.cue?.id
         let exchange = meeting.exchange?.id
         if let voice { nextVoice = max(nextVoice,voice + 1) }
+        let previousLine = models.live.spokenLine
         meeting.hear(text,force:force,speaker:speaker,voice:voice,wording:wording,advising:advising)
+        if let previousLine, meeting.exchange?.id != exchange, meeting.exchange?.reply == nil,
+           meeting.exchange?.question != nil, !previousLine.isEmpty { models.live.cancel(raised:true) }
+        models.live.prune(to:meeting.turns)
         if retaining && !example, let turn = meeting.turns.last {
             if current.turns.isEmpty {
                 current.started = callStart
@@ -282,6 +299,7 @@ final class Desk: ObservableObject {
     func advance() {
         let old = meeting.cue?.id
         meeting.advance()
+        if replaying { meeting.prepareLatest() }
         if meeting.cue?.id != old { refresh() }
     }
 
@@ -290,9 +308,17 @@ final class Desk: ObservableObject {
         else { pane = tab; expanded = true }
     }
 
+    func reviewLastTurn() {
+        guard !ended, !example, !replaying, !meeting.turns.isEmpty else { return }
+        guard models.canAdvise else { showingSettings = true; return }
+        models.liveEnabled = true
+        meeting.prepareLatest()
+        refresh(newTurn:true)
+    }
+
     func asked() {
-        meeting.asked(wording)
-        models.live.cancel()
+        meeting.asked(advising ? wording : meeting.cue?.question ?? "")
+        models.live.cancel(raised:true)
         refresh()
     }
 
@@ -301,7 +327,6 @@ final class Desk: ObservableObject {
     private func assess(_ exchange: Meeting.Exchange) {
         guard exchange.reply != nil, !exchange.resolved else { return }
         let evidence = meeting.cue?.hits.map(\.text) ?? []
-        if let cue = meeting.cue { capture(cue) }
         if models.live.busy || models.provider != .apple { return }
         let review = evaluateReply
         refining = true
@@ -313,7 +338,6 @@ final class Desk: ObservableObject {
             self.refining = false
             if let result, Coach.canUse(result,for:exchange) {
                 self.meeting.apply(result,to:exchange.id)
-                if let cue = self.meeting.cue { self.capture(cue) }
             }
         }
     }
@@ -341,8 +365,7 @@ final class Desk: ObservableObject {
             assess(exchange)
             return
         }
-        guard let cue = meeting.cue else { return }
-        capture(cue)
+        guard example, let cue = meeting.cue else { return }
         if advisor.busy || models.provider != .apple { return }
         let speaker = meeting.cueTurn?.label(meeting.names) ?? "Others"
         guard OnDevice.ready else {
@@ -421,13 +444,14 @@ final class Desk: ObservableObject {
     }
 
     func bookmark(_ question: String) {
+        if let cue = meeting.cue, cue.question == question, !question.isEmpty { capture(cue) }
         if meeting.saved.contains(question) { meeting.unsave(question) }
         else { meeting.save(question); notify("Saved") }
         checkpoint()
     }
 
     func invalidateReviews() {
-        models.live.cancel()
+        models.live.withdraw()
         check.invalidateEvidence()
     }
 
@@ -591,7 +615,7 @@ final class Desk: ObservableObject {
     }
 
     func clearSources(keepManual: Bool = false) {
-        models.live.cancel()
+        models.live.withdraw()
         cancelLookups()
         if !keepManual {
             importer?.cancel()

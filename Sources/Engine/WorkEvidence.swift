@@ -13,15 +13,32 @@ public enum WorkEvidence {
     }
 
     public static func inspect(root: URL, claim: String, project: String?, repositories: [String]) async -> [(String,String)] {
+        await snapshot(root:root,claim:claim,project:project,repositories:repositories,live:false).records
+    }
+
+    public struct Snapshot {
+        public let records: [(String,String)]
+        public let limitation: String?
+        public init(_ records: [(String,String)], limitation: String? = nil) {
+            self.records = records
+            self.limitation = limitation
+        }
+    }
+
+    public static func snapshot(root: URL, claim: String, project: String?, repositories: [String], live: Bool) async -> Snapshot {
         let worker = Task.detached(priority:.userInitiated) {
             let start = DispatchTime.now()
             // macOS may wait for the user to allow folder access on the first listing.
             let folders = MeetingContext.projects(root:root)
-            let lookup = Lookup(root:root,deadline:.now() + .seconds(3))
+            var lookup = Lookup(root:root,deadline:live ? start + .milliseconds(1200) : .now() + .seconds(3))
             let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories,folders:folders)
             let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
-            return Task.isCancelled ? [] : docs
+            if Task.isCancelled { return Snapshot([]) }
+            if !lookup.active {
+                return Snapshot(docs,limitation:docs.isEmpty ? "Git lookup timed out before a match could be verified." : "Git lookup reached its time limit. Showing verified matches only.")
+            }
+            return Snapshot(docs,limitation:lookup.limitation)
         }
         return await withTaskCancellationHandler(operation:{ await worker.value },onCancel:{ worker.cancel() })
     }
@@ -31,17 +48,25 @@ public enum WorkEvidence {
         let deadline: DispatchTime
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
 
-        func evidence(_ input: String, project: String?, catalog: [String], folders: [String]) -> [(String,String)] {
+        var limitation: String?
+        mutating func evidence(_ input: String, project: String?, catalog: [String], folders: [String]) -> [(String,String)] {
             guard active, root.isFileURL else { return [] }
             let words = Set(input.lowercased().split { !$0.isLetter }.map(String.init))
+            // This extractor establishes UI changes only. An author's name alone is not evidence.
+            guard !words.isDisjoint(with:["ui","ux","frontend","interface","prototype","mockup","layout","screen","screens","design","css"]) ||
+                    input.localizedCaseInsensitiveContains("front end") || input.localizedCaseInsensitiveContains("front-end") else { return [] }
             // The remote catalog can be missing or partial. A named local family still limits author matches.
             let families = MeetingContext.identifiers(in:input,projects:folders)
-            guard project != nil || families.count <= 1 else { return [] }
+            guard project != nil || families.count <= 1 else {
+                limitation = "Several projects match. Choose a project to narrow the search."
+                return []
+            }
             let speaker = input.firstMatch(of:#/^([\p{L} .'-]{1,60}):\s*(?i:it took me|i|my|we)(?![\p{L}\p{N}_])/#)?.1
                 .trimmingCharacters(in:.whitespaces).lowercased()
+            let byName = Dictionary(grouping:catalog.map { $0.lowercased() }) { String($0.split(separator:"/").last ?? "") }
             let names = folders.filter { name in
                 if project == nil, let family = families.first, MeetingContext.key(for:name) != family { return false }
-                let matches = catalog.filter { $0.lowercased().split(separator:"/").last.map(String.init) == name.lowercased() }
+                let matches = byName[name.lowercased()] ?? []
                 guard active, name.wholeMatch(of:#/[A-Za-z0-9][A-Za-z0-9_.-]{1,63}/#) != nil,
                       catalog.isEmpty || matches.count == 1,
                       !name.contains(#/(?i)\b(?:archive[d]?|backup|copy|old|worktree[s]?)\b/#),
@@ -51,8 +76,12 @@ public enum WorkEvidence {
                       origin.split(separator:"/").last.map(String.init) == name.lowercased() else { return false }
                 return catalog.isEmpty || matches.first?.lowercased() == origin
             }
-            guard names.count <= 12, active else { return [] }
+            guard (1...12).contains(names.count), active else {
+                limitation = "No unambiguous set of trusted repositories. Check the project and folder."
+                return []
+            }
             let candidates = names.filter { name in project.map { $0.lowercased() == name.lowercased() } ?? true }
+            limitation = "Repository history was unavailable. No work was attributed."
             var changes: [Change] = []
             for name in candidates {
                 guard let log = git(name,["log","--no-merges","-512","--no-show-signature","--no-notes","--no-decorate",
@@ -60,11 +89,12 @@ public enum WorkEvidence {
                 var matches = 0
                 for row in log.split(separator:"\n") {
                     let fields = row.split(separator:"\t").map(String.init)
-                    guard fields.count == 3, fields[0].wholeMatch(of:#/[0-9a-f]{40}/#) != nil,
-                          fields[1].wholeMatch(of:#/\d{4}-\d{2}-\d{2}/#) != nil,
-                          fields[2].wholeMatch(of:#/[\p{L} .'-]{3,60}/#) != nil,
+                    guard fields.count == 3,
                           let first = fields[2].lowercased().split(separator:" ").first, first.count >= 3,
                           speaker.map({ $0 == first || $0 == fields[2].lowercased() }) ?? words.contains(String(first)),
+                          fields[0].wholeMatch(of:#/[0-9a-f]{40}/#) != nil,
+                          fields[1].wholeMatch(of:#/\d{4}-\d{2}-\d{2}/#) != nil,
+                          fields[2].wholeMatch(of:#/[\p{L} .'-]{3,60}/#) != nil,
                           !["the","app","team","user","demo","test","support","admin","build","dev","bot","will","may","can"].contains(String(first))
                     else { continue }
                     matches += 1
@@ -80,7 +110,15 @@ public enum WorkEvidence {
                     }
                 }
             }
-            guard active, let first = changes.first, changes.allSatisfy({ $0.name == first.name && $0.author == first.author }) else { return [] }
+            guard active, let first = changes.first else {
+                limitation = "No matching UI change in the recent Git history checked."
+                return []
+            }
+            guard changes.allSatisfy({ $0.name == first.name && $0.author == first.author }) else {
+                limitation = "More than one author or repository matched. Choose a project to narrow the search."
+                return []
+            }
+            limitation = nil
             var result: [(String,String)] = []
             for change in changes.prefix(2) {
                 let paths = change.files.prefix(2).joined(separator:", ")
@@ -118,6 +156,7 @@ public enum WorkEvidence {
                       let text = git(change.name,["cat-file","blob",change.sha + ":" + client]) else { continue }
                 let header = text.prefix(1200).lowercased().replacingOccurrences(of:#"[\s*]+"#,with:" ",options:.regularExpression)
                 var facts = ["UI references \(client)"]
+                if header.contains(#/\bprototype\b/#) { facts.append("prototype") }
                 if header.contains(#/\b(prototype fakes?|mock (responses?|data)|fake routes?|fixture data)\b/#) { facts.append("fake or mock API data") }
                 if header.contains("viewing as") && header.contains("role") { facts.append("simulated role selection") }
                 if header.contains("signed-in") && header.contains("permissions") {
@@ -137,15 +176,15 @@ public enum WorkEvidence {
         }
 
         func relatedEvidence(_ name: String, topics: Set<String>) -> (String,String)? {
+            let related = topics.union(topics.map { $0.hasSuffix("s") ? String($0.dropLast()) : $0 + "s" })
             guard let output = git(name,["rev-parse","--verify","refs/remotes/origin/HEAD^{commit}"]),
                   let sha = output.split(separator:"\n").first.map(String.init), sha.wholeMatch(of:#/[a-f0-9]{40}/#) != nil,
-                  let files = tree(name,sha) else { return nil }
-            let related = topics.union(topics.map { $0.hasSuffix("s") ? String($0.dropLast()) : $0 + "s" })
-            let relevant = files.filter { path in
-                (path.contains("/api/") || path.contains("views") || path.contains("test")) && !related.isDisjoint(with:terms(path))
-            }.sorted {
-                (topics.isDisjoint(with:terms($0)) ? 1 : 0,$0.count) < (topics.isDisjoint(with:terms($1)) ? 1 : 0,$1.count)
-            }
+                  let files = tree(name,sha,matching:related) else { return nil }
+            let relevant = files.compactMap { path -> (String, Int)? in
+                let words = terms(path)
+                guard !related.isDisjoint(with:words) else { return nil }
+                return (path, topics.isDisjoint(with:words) ? 1 : 0)
+            }.sorted { ($0.1,$0.0.count) < ($1.1,$1.0.count) }.map(\.0)
             guard let endpoint = relevant.first(where:{ !$0.contains("test") && $0.contains(#/(/api/.*/route\.|/views[^/]*\.py$)/#) }) else { return nil }
             var evidence = [endpoint]
             if let test = relevant.first(where:{ $0.contains("test") }) { evidence.append(test) }
@@ -164,10 +203,18 @@ public enum WorkEvidence {
             return ("Related \(name) @ \(sha.prefix(8))","Existing paths: \(evidence.joined(separator:", ")).\(detail) Similar names only. Feature parity and runs unknown.")
         }
 
-        func tree(_ name: String, _ sha: String) -> [String]? {
+        func tree(_ name: String, _ sha: String, matching: Set<String>? = nil) -> [String]? {
             git(name,["ls-tree","-r","--format=%(objectmode)%x09%(path)",sha,"--"])?.split(separator:"\n").compactMap {
                 guard $0.hasPrefix("100644\t") || $0.hasPrefix("100755\t") else { return nil }
                 let path = String($0.dropFirst(7))
+                // Only these entries can supply a workflow, API import, endpoint or test.
+                if !path.hasPrefix(".github/workflows/") {
+                    if let matching {
+                        guard path.contains("/api/") || path.contains("views") || path.contains("test") else { return nil }
+                        let lower = path.lowercased()
+                        guard matching.contains(where:lower.contains) else { return nil }
+                    } else if !path.hasSuffix(".ts") || !path.contains("api/") { return nil }
+                }
                 return safePath(path) ? path : nil
             }
         }
@@ -223,21 +270,22 @@ public enum WorkEvidence {
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
+            // Foundation's waitUntilExit can poll the run loop for each short Git command.
+            let finished = DispatchSemaphore(value:0)
+            process.terminationHandler = { _ in finished.signal() }
             do { try process.run() } catch { return nil }
             let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
             DispatchQueue.global().asyncAfter(deadline:deadline,execute:timeout)
             defer {
                 timeout.cancel()
                 if process.isRunning { process.terminate() }
-                process.waitUntilExit()
             }
             var data = Data()
             while let bytes = try? output.fileHandleForReading.read(upToCount:16384), !bytes.isEmpty {
                 guard active, data.count + bytes.count <= 384_000 else { return nil }
                 data.append(bytes)
             }
-            process.waitUntilExit()
-            guard process.terminationStatus == 0, active else { return nil }
+            guard finished.wait(timeout:deadline) == .success, process.terminationStatus == 0, active else { return nil }
             return String(data:data,encoding:.utf8)
         }
     }

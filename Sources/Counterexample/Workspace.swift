@@ -24,6 +24,7 @@ extension Font {
 
 struct Workspace: View {
     static let panelWidth: CGFloat = 536
+    @ObservedObject var liveRun: ReviewRun
     @State private var readingHeight: CGFloat = 245
     @ObservedObject var desk: Desk
     @State private var showingAgenda = false
@@ -40,6 +41,7 @@ struct Workspace: View {
     init(desk: Desk) {
         self.desk = desk
         self.audio = desk.audio
+        self.liveRun = desk.models.live
     }
 
     var body: some View {
@@ -198,23 +200,30 @@ struct Workspace: View {
             // Only the reading area scrolls. Keep the panes and meeting controls within reach.
             let available = min(NSScreen.main?.visibleFrame.height ?? 800,800)
             let reserved: CGFloat = (desk.expanded ? 494 : 282) + (desk.callPrompt == nil ? 0 : 70)
-            ScrollView {
+            if desk.manual && !desk.example && !desk.replaying && !desk.ended {
                 VStack(spacing:0) {
-                    if !desk.example && !desk.replaying && !desk.ended {
-                        MeetingBar(desk:desk,ink:ink)
+                    MeetingBar(desk:desk,ink:ink)
+                    TypedConversation(desk:desk,settings:desk.models,run:liveRun,ink:ink)
+                }.frame(height:max(180,available - reserved))
+            } else {
+                ScrollView {
+                    VStack(spacing:0) {
+                        if !desk.example && !desk.replaying && !desk.ended {
+                            MeetingBar(desk:desk,ink:ink)
+                        }
+                        Focus(desk:desk,audio:audio,run:desk.models.live,settings:desk.models,ink:ink)
                     }
-                    Focus(desk:desk,audio:audio,run:desk.models.live,settings:desk.models,ink:ink)
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for:CGFloat.self) { ceil($0.contentSize.height) } action: { _,height in
+                    if height > 0 { readingHeight = height }
+                }
+                .frame(height:min(readingHeight,max(120,available - reserved)))
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .onScrollGeometryChange(for:CGFloat.self) { ceil($0.contentSize.height) } action: { _,height in
-                if height > 0 { readingHeight = height }
-            }
-            .frame(height:min(readingHeight,max(120,available - reserved)))
             Divider()
             detailBar
             Divider()
-            if desk.expanded { Details(desk:desk); Divider() }
+            if desk.expanded { Details(desk:desk,run:liveRun); Divider() }
             Controls(desk:desk,audio:audio,confirmReset:$confirmReset)
         }
     }
@@ -224,10 +233,17 @@ struct Workspace: View {
             Button {
                 desk.show(.evidence)
             } label: {
-                Label("Evidence \(desk.meeting.cue?.hits.count ?? 0)", systemImage: "text.book.closed")
+                Label("Evidence \(liveRun.turnID == nil ? desk.meeting.cue?.hits.count ?? 0 : liveRun.evidence.count)", systemImage: "text.book.closed")
             }
             Button { desk.show(.transcript) } label: { Label("Transcript", systemImage: "text.alignleft") }
-            Button { desk.show(.saved) } label: { Label("Saved \(desk.meeting.saved.count)", systemImage: "bookmark") }
+            if !desk.example && !desk.replaying && !desk.ended, let last = desk.meeting.turns.last {
+                Button {
+                    if desk.meeting.cueTurn?.id == last.id || desk.meeting.exchange != nil { desk.investigateCue() }
+                    else { desk.receive(Selection(text:last.text,notice:nil)) }
+                } label: { Label("Investigate in Check",systemImage:"magnifyingglass") }
+            } else {
+                Button { desk.show(.saved) } label: { Label("Saved \(desk.meeting.saved.count)", systemImage: "bookmark") }
+            }
             Spacer()
             if desk.expanded {
                 Button { desk.expanded = false } label: { Image(systemName: "chevron.up") }
@@ -345,12 +361,8 @@ private struct Focus: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !desk.example && !desk.replaying && !desk.ended && settings.canAdvise {
-                Toggle("Use " + settings.provider.rawValue + " for this meeting",isOn:$settings.liveEnabled)
-                    .toggleStyle(.switch).controlSize(.small)
-                if !settings.liveEnabled {
-                    Text("Turning this on shares new claims, replies, recent context and matching evidence.").font(.caption).foregroundStyle(.secondary)
-                }
+            if !desk.example && !desk.replaying && !desk.ended {
+                MeetingAI(desk:desk,settings:settings,run:run)
             }
             if desk.ended {
                 Text("Meeting ended").font(.readingTitle)
@@ -398,8 +410,11 @@ private struct Focus: View {
                         Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
                     }
                 }
-            } else if let cue = desk.meeting.cue, !cue.question.isEmpty {
-                if !desk.example && !desk.replaying { Text("Local suggestion").font(.caption).foregroundStyle(.secondary) }
+            } else if desk.replaying, let last = desk.meeting.turns.last {
+                Text(verbatim:last.text).font(.readingBody).textSelection(.enabled)
+                ModelReviewButton(settings:settings,preview:desk.livePreview,material:desk.liveMaterial)
+                    .id(last.id)
+            } else if desk.example, let cue = desk.meeting.cue, !cue.question.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: "waveform").foregroundStyle(ink)
                     Text((desk.meeting.cueTurn.map { $0.label(desk.meeting.names) + " · " } ?? "") + cue.trigger).lineLimit(2).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
@@ -430,9 +445,7 @@ private struct Focus: View {
                 HStack(spacing:12) {
                     ModelReviewButton(settings:desk.models,preview:desk.livePreview,material:desk.liveMaterial)
                         .id(cue.id).id(desk.revision)
-                    if !desk.example && !desk.replaying {
-                        Button("Investigate in Check") { desk.investigateCue() }.buttonStyle(.borderless)
-                    }
+
                 }.font(.callout)
                 HStack(spacing: 12) {
                     if desk.refining {
@@ -454,42 +467,25 @@ private struct Focus: View {
                     } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark") }
                         .buttonStyle(.borderless).accessibilityLabel(saved ? "Unsave question" : "Save question")
                         .help(saved ? "Remove from saved questions" : "Save for this meeting")
-                    if !desk.replaying && !desk.example {
-                        Button("Asked") { desk.asked() }.controlSize(.small).help("Keep this question open for the reply")
-                    }
+
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
                 }
-            } else if let exchange = desk.meeting.exchange {
-                Text(exchange.reply == nil ? "Waiting for a reply" : exchange.resolved ? "Concern addressed" : "Reply considered")
+            } else if settings.liveEnabled, let exchange = desk.meeting.exchange, exchange.reply == nil {
+                Text("Waiting for a reply")
                     .font(.headline).foregroundStyle(ink)
                 Text(exchange.question).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                if let reply = exchange.reply {
-                    Text(reply).lineLimit(2).textSelection(.enabled)
-                    Text(exchange.explanation).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                } else {
-                    Text(desk.manual ? "Add their reply below. I'll check it against the original claim." : "I'll check the response against the original claim.")
-                        .fixedSize(horizontal:false,vertical:true)
-                }
-                HStack {
-                    if desk.refining { ProgressView().controlSize(.small) }
-                    ModelReviewButton(settings:desk.models,preview:desk.livePreview,material:desk.liveMaterial)
-                        .id(exchange.id).id(desk.revision)
-                    Spacer()
-                    Button("New topic") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
-                }
+                Button("New topic") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
             } else {
                 if audio.status == nil && desk.meeting.history.isEmpty {
                     Text(desk.manual ? "What came up?" : "Ready when you are").font(.readingTitle)
                     Text(desk.manual ? "Add a claim, estimate or reply below. Audio is off." : "Audio is off. Choose Listen to include both sides of the call.")
                         .font(.readingBody).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 } else {
-                    Text(audio.status == nil ? "No open question" : "Listening for a question")
+                    Text(settings.liveEnabled ? "Ready for the next turn" : "AI review is off")
                         .font(.readingTitle)
                     Text(desk.meeting.turns.last.map { $0.label(desk.meeting.names) + " · " + $0.text } ?? "Speak or play meeting audio to begin.")
                         .foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
-                    if !desk.meeting.history.isEmpty {
-                        Button(settings.liveEnabled ? "Review last turn" : "Suggest a question") { desk.meeting.reconsider(); desk.refresh(newTurn:settings.liveEnabled) }
-                    }
+
                 }
             }
             AdvisorStatus(run:run,settings:settings)

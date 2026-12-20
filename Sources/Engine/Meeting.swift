@@ -186,6 +186,14 @@ public struct Meeting {
         return coach.suggest(turn,prior:prior,mode:mode,force:force)
     }
 
+    public mutating func prepareLatest() {
+        guard let turn = turns.last, cueTurn?.id != turn.id else { return }
+        exchange = nil
+        cuePosition = sourceTurn
+        let prior = Array(history.dropLast().suffix(priorCount()))
+        cue = Cue(kind:"Claim",question:"",hits:coach.rank(turn.text,prior:prior),trigger:turn.text)
+    }
+
     public mutating func reconsider() {
         if let exchange {
             if let cue, let text = exchange.reply {

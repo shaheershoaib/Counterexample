@@ -558,6 +558,151 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertTrue(run.answer.isEmpty)
     }
 
+    private let generalization = "Morgan said that he only spent a few hours making UI updates, hence UI updates for any app should be extremely easy."
+
+    func testOffDoesNotCoachOrSaveInventedQuestions() async throws {
+        let desk = desk()
+        desk.manual = true
+        desk.retaining = true
+        desk.draft = generalization
+        desk.submit()
+        XCTAssertEqual(desk.meeting.turns.last?.text,generalization)
+        XCTAssertFalse(desk.hasLiveSuggestion)
+        XCTAssertEqual(desk.wording,"")
+        XCTAssertTrue(desk.current.questions.isEmpty)
+        XCTAssertTrue(desk.current.challenges?.isEmpty ?? true)
+        XCTAssertTrue(desk.models.live.requests.isEmpty)
+    }
+
+    func testLiveRejectsGenericDelegationWithoutRetry() async throws {
+        for line in ["What would we need to change in this app?", "Can you pick one example and show what you expected to happen instead?"] {
+            let desk = desk(), run = desk.models.live
+            desk.manual = true
+            desk.holdContext = true
+            desk.models.liveEnabled = true
+            run.perform = { _,_,_,prompt in
+                XCTAssertFalse(prompt.contains("For a prototype estimate"))
+                return "SAY: Morgan's updates took a few hours. " + line + "\nThere is only one example."
+            }
+            desk.hear(generalization)
+            try await settle(run)
+            XCTAssertEqual(run.requests.count,1)
+            XCTAssertTrue(desk.wording.isEmpty)
+            XCTAssertFalse(run.error.isEmpty)
+        }
+    }
+
+    func testReviewLatestPreservesPairsAndWithdrawsSources() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.draft = generalization
+        desk.submit()
+        let first = try XCTUnwrap(desk.meeting.turns.last?.id)
+        let point = "Moving a field is different from saving it against a real booking."
+        let question = "Can signed-in customers save the new field?"
+        var prompts: [String] = []
+        run.perform = { _,_,_,prompt in
+            prompts.append(prompt)
+            return prompts.count == 1 ? "SAY: \(point)\nThe schedule uses a fake route [R2]." :
+                "ASK: \(question)\nThe prototype uses simulated data [R2]."
+        }
+        XCTAssertNil(run.advice(for:first))
+        desk.reviewLastTurn()
+        try await settle(run)
+        XCTAssertEqual(run.turnID,first)
+        XCTAssertEqual(run.advice(for:first)?.line,point)
+        XCTAssertTrue(run.evidence.contains { $0.contains("fake route") })
+        desk.asked()
+        desk.hear("He said he did this in the prototype environment.")
+        try await settle(run)
+        let second = try XCTUnwrap(desk.meeting.turns.last?.id)
+        XCTAssertEqual(run.turnID,second)
+        XCTAssertEqual(run.advice(for:second)?.line,question)
+        XCTAssertTrue(run.advice(for:first)?.raised == true)
+        XCTAssertEqual(run.advice(for:first)?.line,point)
+        XCTAssertEqual(run.advice(for:first)?.evidence.count,3)
+        XCTAssertEqual(prompts.count,2)
+        for part in [generalization,point,"prototype environment"] {
+            XCTAssertTrue(prompts.last?.contains(part) == true)
+        }
+        desk.clearSources()
+        XCTAssertTrue(run.history.isEmpty)
+        XCTAssertNil(run.advice(for:second))
+        XCTAssertTrue(run.evidence.isEmpty)
+        XCTAssertEqual(desk.meeting.turns.count,2)
+    }
+
+    func testUnmarkedClarificationKeepsOriginalAndSettledTurn() async throws {
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.models.liveEnabled = true
+        var prompts: [String] = []
+        run.perform = { _,_,_,prompt in
+            prompts.append(prompt)
+            return prompts.count == 1 ? "SAY: Saving a real booking could require new permissions.\nThe sample uses a fake route [R2]." : "PASS"
+        }
+        desk.hear(generalization)
+        try await settle(run)
+        let first = try XCTUnwrap(run.turnID)
+        desk.hear("I did it in the prototype environment, and the real app is layout only.")
+        try await settle(run)
+        XCTAssertTrue(prompts.last?.contains(generalization) == true)
+        XCTAssertFalse(prompts.last?.contains("could require new permissions") == true)
+        XCTAssertTrue(run.quiet)
+        XCTAssertEqual(run.turnID,desk.meeting.turns.last?.id)
+        XCTAssertFalse(try XCTUnwrap(run.advice(for:first)).raised)
+        desk.models.liveEnabled = false
+        XCTAssertTrue(run.history.isEmpty)
+        XCTAssertNil(run.turnID)
+        XCTAssertTrue(run.requests.isEmpty)
+    }
+
+    func testLocalLiveWorkWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_CONNECTIONS"] == "1", let path = env["CHECK_WORK_ROOT"], let text = env["CHECK_WORK_CLAIM"],
+              let catalog = env["CHECK_WORK_REPOS"] else { return }
+        let desk = Desk(), run = desk.models.live
+        desk.manual = true
+        desk.retaining = false
+        desk.workRoot = URL(fileURLWithPath:path)
+        desk.repositories = catalog.components(separatedBy:",")
+        desk.updateCatalog([])
+        desk.models.liveEnabled = true
+        let signals = (env["CHECK_WORK_TERMS"] ?? "").split(separator:",")
+        var ready = false
+        let start = ContinuousClock.now
+        run.perform = { _,_,_,prompt in
+            let matches = signals.filter { prompt.contains($0) }.count
+            print("Live provider input",start.duration(to:.now),"records",run.sources.count,"matched",matches,"of",signals.count)
+            ready = !run.sources.isEmpty && matches == signals.count
+            return "PASS"
+        }
+        desk.hear(text)
+        try await settle(run)
+        XCTAssertTrue(ready)
+        XCTAssertTrue(desk.records.isEmpty)
+    }
+
+    func testSignedInTransferWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_TRANSFER"] == "1", env["CI"] == nil else { return }
+        for withEvidence in [false,true] {
+            let desk = desk(), run = desk.models.live
+            desk.manual = true
+            desk.holdContext = !withEvidence
+            desk.models.liveEnabled = true
+            let start = ContinuousClock.now
+            desk.hear(generalization)
+            for _ in 0..<600 where run.busy { try await Task.sleep(for:.milliseconds(100)) }
+            print("Synthetic transfer",start.duration(to:.now),run.requests.count,run.sources.count,run.error,desk.wording,run.recommendation)
+            XCTAssertFalse(desk.wording.isEmpty)
+            XCTAssertEqual(run.requests.count,1)
+            XCTAssertEqual(run.sources.count,withEvidence ? facts.count : 0)
+            if withEvidence { XCTAssertTrue(run.recommendation.contains("[R2]")) }
+            XCTAssertTrue(desk.records.isEmpty)
+        }
+    }
+
     func testSignedInSyntheticCueWhenRequested() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["CHECK_SYNTHETIC_CUE"] == "1", env["CI"] == nil else { return }

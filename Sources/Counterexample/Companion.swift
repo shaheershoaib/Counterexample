@@ -312,6 +312,7 @@ extension Desk {
     }
 
     func selectProject(_ name: String?, automatic: Bool = false) {
+        if project != name || !automatic { models.live.withdraw() }
         if project != name && !(automatic && project == nil) { models.liveEnabled = false }
         cancelLookups()
         let token = contextID

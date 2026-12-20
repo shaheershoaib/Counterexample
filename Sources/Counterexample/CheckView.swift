@@ -9,10 +9,6 @@ struct CheckView: View {
     @ObservedObject var run: ReviewRun
     @State private var help = false
 
-    private var showLocalSuggestions: Bool {
-        models.provider == .apple && !run.busy && run.error.isEmpty && run.answer.isEmpty
-    }
-
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
@@ -88,7 +84,7 @@ struct CheckView: View {
                             if let question = run.question {
                                 Button("Copy question") { desk.copy(question) }.buttonStyle(.borderless)
                             }
-                        } else if !showLocalSuggestions {
+                        } else {
                             if !check.searching && !run.busy {
                                 if run.error.isEmpty && models.ready {
                                     Text(models.previewsCheck ? "Preview the request before sending." : "Select Investigate to review this claim.").foregroundStyle(.secondary)
@@ -96,23 +92,6 @@ struct CheckView: View {
                                     ModelReviewButton(settings:models,preview:check.reviewPreview,material:check.material)
                                         .id(check.reviewID)
                                 }
-                            }
-                        } else if !check.searching && (check.assessment != nil || !check.question.isEmpty) {
-                            HStack {
-                                Text("Local · " + (check.assessment?.verdict.rawValue ?? "Question to ask")).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                                Spacer()
-                                ModelReviewButton(settings:desk.models,preview:check.reviewPreview,material:check.material)
-                                    .id(check.reviewID)
-                                if !check.question.isEmpty {
-                                    Button { desk.copy(check.question) } label: { Image(systemName:"doc.on.doc") }
-                                        .buttonStyle(.borderless).accessibilityLabel("Copy question")
-                                }
-                            }
-                            if let reason = check.assessment?.reason ?? check.cue?.rationale, !reason.isEmpty {
-                                Text(reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                            }
-                            if !check.question.isEmpty {
-                                Text(check.question).font(.questionTitle).lineSpacing(2).textSelection(.enabled)
                             }
                         }
                         if let report = check.report {
@@ -157,16 +136,10 @@ struct CheckView: View {
                 }
             }
         }
-        if showLocalSuggestions {
-            if !check.assumption.isEmpty { line("Assumption to test",check.assumption) }
-            if let insight = check.insight { line("Possible exception",insight.exception) }
-        }
         let hits = check.cue?.hits ?? []
         if !hits.isEmpty {
             Text("Related evidence").font(.headline)
             ForEach(hits) { hit in EvidenceLine(hit:hit) }
-        } else if !check.searching && showLocalSuggestions && check.candidates.isEmpty {
-            Text("No supporting excerpt found. Treat this as a question to explore.").foregroundStyle(.secondary)
         }
         if !check.searching && !check.status.isEmpty && run.sources.isEmpty && !run.busy { Text(check.status).font(.callout).foregroundStyle(.secondary) }
     }
@@ -179,11 +152,6 @@ struct CheckView: View {
         if !report.matches.isEmpty {
             Text("Candidate projects (\(report.projectCount))").font(.headline)
             facts(report.matches)
-        }
-        if showLocalSuggestions && !report.notes.isEmpty && check.assessment?.verdict != .accept {
-            Divider()
-            Text("What to verify").font(.headline)
-            ForEach(report.notes,id:\.self) { note in Text(note).textSelection(.enabled) }
         }
         if !report.other.isEmpty {
             DisclosureGroup("Other deployment entries (\(report.other.count))") {
@@ -236,10 +204,4 @@ struct CheckView: View {
         if !check.text.isEmpty { check.analyze(check.text,desk:desk) }
     }
 
-    private func line(_ label: String, _ value: String) -> some View {
-        VStack(alignment:.leading,spacing:4) {
-            Text(label).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-            Text(value).textSelection(.enabled)
-        }
-    }
 }
