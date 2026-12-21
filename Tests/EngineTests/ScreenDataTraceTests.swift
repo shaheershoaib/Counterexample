@@ -2,6 +2,149 @@ import XCTest
 @testable import Engine
 
 extension WorkEvidenceTests {
+    var reportFiles: [String:String] {
+        [
+            "demo/ui/screens/report.tsx":"import { useOrders } from './query';\nconst q = useOrders();\nconst data = q.data;",
+            "demo/ui/screens/query.ts":"import { sales } from '@/lib/api/sales';\nexport function useOrders() {\n  return useQuery({queryFn: () => sales.read()});\n}",
+            "demo/ui/lib/api/sales.ts":"export const sales = {\n  read: () => request('GET', '/api/orders/report'),\n}",
+            "demo/ui/app/api/orders/report/route.ts":"""
+            import { localState } from '@/features/orders/server/store';
+            import { sampleOrders } from '@/features/orders/server/data';
+            export async function GET() {
+              const state = localState();
+              const report = await buildReport(day, state.settings, { seed: true });
+              const rows = await sampleOrders();
+              return ok({
+                by_team: report.teams,
+                totals: sum(rows)
+              });
+            }
+            """,
+            "demo/ui/features/orders/server/store.ts":"""
+            // Prototype edits live in the server's memory. They reset when the prototype restarts.
+            const root = globalThis as unknown as { cache?: State };
+            export function localState(): State {
+              if (!root.cache) root.cache = initial();
+              return root.cache;
+            }
+            """,
+            "demo/ui/features/orders/server/data.ts":"""
+            export async function sampleOrders() {
+              return await request('GET', '/api/warehouse/orders');
+            }
+            """
+        ]
+    }
+
+    private func reportTrace(_ files: [String:String]) throws -> String {
+        try XCTUnwrap(ScreenDataTrace.follow("demo/ui/screens/report.tsx",files:Array(files.keys)) { files[$0] })
+    }
+
+    func testProjectedSettingsAndExactContract() throws {
+        var files = reportFiles
+        let route = "demo/ui/app/api/orders/report/route.ts"
+        let spec = "demo/specs/orders/BACKEND.md"
+        let store = "demo/ui/features/orders/server/store.ts"
+        files[store] = "// No page claims these changes are saved.\n" + files[store]!
+        files[route] = "// PROTO-FAKE: specs/orders/BACKEND.md\n" + files[route]!
+            .replacing("report.teams",with:"teams")
+            .replacing("const rows = await sampleOrders();",with:"const rows = report.items.filter((item) => item.active);")
+        let block = """
+        ## Endpoint: GET /api/orders/report/
+        - **Kind:** new endpoint
+        - **Fake route:** `ui/app/api/orders/report/route.ts`
+        """
+        files[spec] = block + "\n" + block.replacing("GET",with:"POST").replacing("new endpoint",with:"change to existing endpoint")
+        let fact = try reportTrace(files)
+        XCTAssertTrue(fact.contains("settings") && fact.contains("restart"),fact)
+        XCTAssertTrue(fact.contains("backend spec calls for a new endpoint"),fact)
+        files[spec] = block.replacing("new endpoint",with:"change to existing endpoint")
+        XCTAssertTrue(try reportTrace(files).contains("change to an existing endpoint"))
+        for invalid in ["<!--\n" + block + "\n-->","```md\n" + block + "\n```",
+                        block.replacing("- **Kind:** new endpoint",with:"<!--\n- **Kind:** new endpoint\n-->"),
+                        block.replacing("GET",with:"POST"),block.replacing("report/",with:"reports/"),
+                        block.replacing("ui/app",with:"other/app"),block + "\n" + block,
+                        block + "\n- **Kind:** change to existing endpoint",block.replacing("new endpoint",with:"not a new endpoint"),""] {
+            files[spec] = invalid
+            XCTAssertFalse(try reportTrace(files).contains("backend spec"),invalid)
+        }
+        files[spec] = block
+        files[route] = files[route]?.replacing("import { localState",with:"// PROTO-FAKE: specs/unknown/BACKEND.md\nimport { localState")
+        XCTAssertFalse(try reportTrace(files).contains("backend spec"))
+    }
+
+    func testAccessAssumptionAndCountsBelongToTheMatchedRead() throws {
+        var files = reportFiles
+        let route = "demo/ui/app/api/orders/report/route.ts"
+        let spec = "demo/specs/orders/BACKEND.md"
+        files[route] = "// PROTO-FAKE: specs/orders/BACKEND.md\n" + files[route]!
+        let block = """
+        ## Endpoint: GET /api/orders/report/
+        - **Kind:** new endpoint
+        - **Fake route:** `ui/app/api/orders/report/route.ts`
+        - **Contract:** per team counts (`by_team`), totals.
+        """
+        let open = "\n- **Permission:** `orders.read` [ASSUMPTION: leadership only; ExampleCo to confirm whether clerks see the whole team]."
+        files[spec] = block + open
+        let fact = try reportTrace(files)
+        XCTAssertTrue(fact.contains("counts by team"))
+        XCTAssertTrue(fact.contains("whole team"))
+        for word in ["ExampleCo","clerks","orders.read"] { XCTAssertFalse(fact.contains(word)) }
+        for unrelated in ["\n## Endpoint: GET /api/orders/other/" + open, open.replacing("ASSUMPTION",with:"CONFIRMED"),
+                          "\n- **Permission:** Everyone can see the whole team.", "\n<!--" + open + "\n-->"] {
+            files[spec] = block + unrelated
+            XCTAssertFalse(try reportTrace(files).contains("whole team"))
+        }
+        files[spec] = block.replacing("by_team",with:"another_key")
+        XCTAssertFalse(try reportTrace(files).contains("counts by team"))
+    }
+
+    func testSettingsResetRequiresAnExplicitRestartClause() throws {
+        let store = "demo/ui/features/orders/server/store.ts"
+        var files = reportFiles
+        let header = "Prototype edits live in the server's memory. They reset when the prototype restarts."
+        files[store] = files[store]?.replacing(header,with:"Prototype settings cached in memory. Use Reset to clear them. Saved settings survive restart.")
+        let fact = try reportTrace(files)
+        XCTAssertFalse(fact.contains("reset on restart"),fact)
+        XCTAssertTrue(fact.contains("upstream API"),fact)
+    }
+
+    func testConditionalAPIReadLeavesRecordOriginUnknown() throws {
+        var files = reportFiles
+        files["demo/ui/features/orders/server/data.ts"] = """
+        export async function sampleOrders() {
+          if (!demo) {
+            return request('GET', '/api/orders');
+          }
+          return demoRows;
+        }
+        """
+        let fact = try reportTrace(files)
+        XCTAssertFalse(fact.contains("upstream API"),fact)
+        XCTAssertTrue(fact.contains("Record origin unknown"),fact)
+        XCTAssertTrue(fact.contains("reset on restart"),fact)
+    }
+
+    func testSettingsAndUpstreamRecordsAreIndependent() throws {
+        let files = reportFiles
+        let fact = try reportTrace(files)
+        for word in ["settings","memory","restart","upstream API","totals"] { XCTAssertTrue(fact.contains(word),fact) }
+        for word in ["warehouse","localState","sample data","initial","globalThis"] { XCTAssertFalse(fact.contains(word),fact) }
+        let store = "demo/ui/features/orders/server/store.ts"
+        let route = "demo/ui/app/api/orders/report/route.ts"
+        for (file,from,to) in [(store,"globalThis","unrelated"),(store,"reset","never reset"),
+                              (store,"root.cache =","root.other ="),(route,"state.settings","other.settings"),
+                              (route,"import { localState","// import { localState"),(route,"report.teams","other.teams")] {
+            var changed = files
+            changed[file] = files[file]?.replacing(from,with:to)
+            let partial = try reportTrace(changed)
+            XCTAssertTrue(partial.contains("totals"))
+            XCTAssertFalse(partial.contains("memory"),from)
+        }
+        let noModules = try reportTrace(files.filter { !$0.key.contains("/server/") })
+        XCTAssertFalse(noModules.contains("memory") || noModules.contains("upstream API") || noModules.contains("sample data"))
+    }
+
     func testSpokenScreenIsTheOneWithTheEditAndNamesOnlySafeNavigation() async throws {
         let file = "demo/orders/list.tsx"
         let title = #"<AccountShell title="Order Dashboard" crumbs={['Sales', 'Orders', 'Order Dashboard']}>"#

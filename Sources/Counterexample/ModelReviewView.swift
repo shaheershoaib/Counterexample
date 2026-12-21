@@ -491,6 +491,48 @@ final class ReviewRun: ObservableObject {
                         preview += "\nNo attributable repository evidence. Reason from the claim without guessing what was built.\(live ? " Do not cite Git." : "")"
                     }
                 }
+                // Give a directly linked screen read a head start. On timeout the same
+                // search continues as the optional example, without repeating the lookup.
+                var trace: Task<[(String,String)],Never>?
+                var includedTrace = false
+                defer { trace?.cancel() }
+                if let lookup = investigate, !changes.byScreenSource.isEmpty, material.currentSources() {
+                    let (stream,result) = AsyncStream<[(String,String)]>.makeStream()
+                    let pending = Task {
+                        let facts = await lookup()
+                        result.yield(facts)
+                        result.finish()
+                        return facts
+                    }
+                    trace = pending
+                    investigate = { await pending.value }
+                    let timeout = Task {
+                        try await Task.sleep(for:.milliseconds(240))
+                        result.finish()
+                    }
+                    var iterator = stream.makeAsyncIterator()
+                    let facts = await iterator.next()
+                    timeout.cancel()
+                    try check()
+                    if let facts, facts.count == 1, let (title,detail) = facts.first,
+                       let change = changes.byScreenSource[title], material.currentSources(),
+                       detail.hasPrefix("Existing screen query links to GET ") {
+                        let label = "[R\(sources.count + 1)]"
+                        let record = "\(label) \(title) · \(detail)"
+                        let guidance = """
+                        For estimates, grant the quick edit. Explain what the prototype already supplied or simulated and what the plan calls for in the real app. Name only the documented kind of endpoint and its job. Leave out alternatives. Never infer deployment. In the reason, give the screen, the actual edit and any decision the plan leaves open. Cite \(label) for the linked facts and the matching edit label for the edit.
+                        """
+                        if ModelReview.shareable(record), !settings.containsKey(in:record),
+                           preview.count + record.count + guidance.count + 2 <= 8000 {
+                            if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }
+                            preview = guidance + "\n" + preview + "\n" + record
+                            sources.append(record)
+                            changes.byLabel[label] = change
+                            includedTrace = true
+                            investigate = nil
+                        }
+                    }
+                }
                 if live {
                     Logger(subsystem:"local.counterexample.meetings",category:"review")
                         .info("live context ms=\(Int(-started.timeIntervalSinceNow * 1000)) records=\(self.evidence.count)")
@@ -562,6 +604,7 @@ final class ReviewRun: ObservableObject {
                 var citations = Set(ModelReview.labels.prefix(material.evidenceCount).map { "[" + String($0) + "]" })
                 var result = try await perform(provider,model,key,preview)
                 try check()
+                if includedTrace && !material.currentSources() { throw CancellationError() }
                 if let query = try ReviewSearch.query(result) {
                     guard !final, provider != .apple, mode != .off, preview.hasPrefix(offer),
                           !material.documents.isEmpty else { throw ModelReview.Failure.searchUnavailable }
@@ -628,7 +671,9 @@ final class ReviewRun: ObservableObject {
                         try check()
                         if let detail, material.currentSources() {
                             if let point {
-                                if !ModelReview.repeatsLive(detail.line,prior:point) {
+                                if ModelReview.repeatsLive(detail.line,prior:point) {
+                                    if change == detail.change, !answer.contains(detail.reason) { answer += "\n" + detail.reason }
+                                } else {
                                     investigation = detail
                                     preparedFrom = material.turnID
                                     reuseAllowed = material.reuseAllowed

@@ -9,9 +9,9 @@ final class ModelReviewTests: XCTestCase {
             let next = ModelReview.examplePrompt(context:first,
                 evidence:["[D1] The room was already set up."],structured:structured)
             for prompt in [first,next] {
-                XCTAssertTrue(prompt.contains("deciding difference in the opening line"))
-                XCTAssertTrue(prompt.contains("name what was already there"))
-                XCTAssertTrue(prompt.contains("specific task someone might still have to do"))
+                XCTAssertTrue(prompt.contains("speaker's conclusion"))
+                XCTAssertTrue(prompt.contains("what was already there"))
+                XCTAssertTrue(prompt.contains("specific task"))
                 XCTAssertTrue(prompt.contains("moved one table"))
                 XCTAssertTrue(prompt.contains("Only copy brackets from supplied citation labels"))
                 XCTAssertTrue(prompt.contains("Action phrase verbatim in the reason"))
@@ -36,10 +36,9 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("moved a sign"))
                 XCTAssertTrue(prompt.contains("nontechnical"))
                 XCTAssertTrue(prompt.contains("screen title"))
-                XCTAssertTrue(prompt.contains("decision first"))
+                XCTAssertTrue(prompt.contains("colleague"))
                 XCTAssertTrue(prompt.contains("in the reason"))
                 XCTAssertTrue(prompt.contains("already answered"))
-                XCTAssertTrue(prompt.contains("as a participant"))
                 XCTAssertTrue(prompt.contains("statements only"))
                 XCTAssertTrue(prompt.contains("no prior knowledge"))
                 XCTAssertTrue(prompt.contains("including the user"))
@@ -50,20 +49,14 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("wider change"))
                 XCTAssertTrue(prompt.contains("server work"))
             }
-            XCTAssertTrue(primary.contains("directly observed change"))
             XCTAssertTrue(primary.contains("same action and subject"))
-            XCTAssertTrue(primary.contains("already available"))
-            XCTAssertTrue(primary.contains("hypothetical"))
             XCTAssertEqual(primary.contains("both mandatory lines"),!onDevice)
             XCTAssertEqual(primary.contains("REASON:"),!onDevice)
             XCTAssertFalse(primary.contains("Cite both"))
-            XCTAssertFalse(extra.contains("directly observed change"))
-            XCTAssertTrue(primary.contains("ask exactly that"))
-            XCTAssertFalse(extra.contains("ask exactly that"))
-            XCTAssertTrue(extra.contains("Start with the new action"))
+            XCTAssertFalse(extra.contains("Start with the new action"))
+            XCTAssertTrue(extra.contains("No questions"))
             XCTAssertTrue(extra.contains("ceiling permit"))
             XCTAssertTrue(extra.contains("one fact only the new source supplies"))
-            XCTAssertTrue(extra.contains("under twenty words"))
             XCTAssertEqual(extra.contains("a label alone"),!onDevice)
             XCTAssertFalse(extra.contains("WHY:"))
         }
@@ -75,7 +68,7 @@ final class ModelReviewTests: XCTestCase {
                                               evidence:[],live:true,structured:structured)
             XCTAssertTrue(preview.contains("another system"))
             XCTAssertTrue(preview.contains("nontechnical"))
-            XCTAssertTrue(preview.contains("hypothetical"))
+            XCTAssertTrue(preview.contains("conditional"))
             XCTAssertFalse(preview.contains("[R"))
             XCTAssertEqual(preview.contains("SAY:"),!structured)
             let check = ModelReview.preview(claim:"We updated a label.",evidence:[],structured:structured)
@@ -89,10 +82,38 @@ final class ModelReviewTests: XCTestCase {
         XCTAssertEqual(Set(prompts).count,1)
         for prompt in prompts {
             XCTAssertTrue(prompt?.contains("Grant the reported premise") == true)
-            XCTAssertTrue(prompt?.contains("Lead with the concrete") == true)
+            XCTAssertTrue(prompt?.contains("speaker's conclusion") == true)
             XCTAssertTrue(prompt?.contains("missing rule") == true)
             XCTAssertTrue(prompt?.contains("accepted tradeoffs") == true)
         }
+    }
+
+    func testWiderReviewKeepsTheInferenceAndSeparatesPlannedWorkFromCurrentBehavior() throws {
+        let claim = "The demo took an afternoon so every change should fit that estimate."
+        let source = "[R1] Seat map already reads seat records. The demo keeps reservations in memory."
+        let plan = "[R2] The plan calls for a new endpoint to save reservations."
+        for local in [false,true] {
+            let primary = ModelReview.preview(claim:claim,evidence:[],live:true,structured:local) + "\n" + source
+            let wider = ModelReview.examplePrompt(context:primary,evidence:[plan],structured:local)
+            for request in [primary,wider] {
+                XCTAssertTrue(request.contains("existing API"))
+                XCTAssertTrue(request.contains("new endpoint"))
+                XCTAssertTrue(request.contains("plan"))
+                XCTAssertTrue(request.contains("simulated"))
+                XCTAssertTrue(request.contains(source))
+                XCTAssertEqual(request.components(separatedBy:claim).count,2)
+            }
+            XCTAssertEqual(wider.contains("SAY:"),!local)
+            XCTAssertEqual(wider.components(separatedBy:plan).count,2)
+        }
+        let line = "Right, the demo was quick. The plan also calls for a new endpoint to save reservations."
+        let reason = "On Seat map, reservations disappear on restart [R1]. Saving them is in the plan [R2]."
+        let reply = "SAY: " + line + "\nREASON: " + reason
+        let result = try ModelReview.liveAssessment(reply,citations:["[R1]"],work:["[R2]"])
+        XCTAssertEqual(result.line,line)
+        XCTAssertEqual(result.answer,reason)
+        XCTAssertNil(result.example)
+        XCTAssertThrowsError(try ModelReview.liveAssessment(reply,citations:["[R1]"],work:["[R3]"]))
     }
 
     func testLiveKeepsACompleteSpokenPointWhenProviderWrapsIt() throws {
@@ -299,13 +320,29 @@ final class ModelReviewTests: XCTestCase {
         }
     }
 
-    func testLiveExamplesBelongInTheSpokenLineOnlyWhenRelevant() {
+    func testLiveRequiresTheSupportingExampleSeparately() {
         let claim = "The scheduling change was quick so all updates will be quick."
         let live = ModelReview.preview(claim:claim,evidence:["Demo runs on sample bookings"],live:true)
         XCTAssertTrue(live.contains("specific example"))
         XCTAssertTrue(live.contains("conditional"))
         XCTAssertTrue(live.contains("PASS"))
         XCTAssertFalse(ModelReview.preview(claim:claim,evidence:[]).contains("SAY:"))
+    }
+
+    func testSpeakableEvidenceComparisonFitsWithoutLosingGrounding() throws {
+        let spoken = "A morning for screen updates doesn't make every update easy. The demo simulated choosing roles. The real app has to check signed-in permissions, and the plan adds a new endpoint to provide counts by team."
+        let reason = "The plan names the team counts [R3]."
+        func parse(_ line: String, _ detail: String) throws -> String? {
+            try ModelReview.liveAssessment("SAY: \(line)\n\(detail)",citations:[],work:["[R3]"]).line
+        }
+        XCTAssertEqual(spoken.split(separator:" ").count,35)
+        XCTAssertEqual(try parse(spoken,reason),spoken)
+        XCTAssertThrowsError(try parse(spoken,"Only mentioned by a colleague [R4]."))
+        let comparison = "That was quick, but we can't promise the same for every app. The prototype already showed figures by team and overall totals using a simulated team. The plan calls for the existing endpoint to return the real totals for each team."
+        XCTAssertGreaterThan(comparison.split(separator:" ").count,40)
+        XCTAssertEqual(try parse(comparison,reason),comparison)
+        XCTAssertThrowsError(try parse(String(repeating:"example ",count:30),reason))
+        XCTAssertThrowsError(try parse(spoken,reason + String(repeating:"a",count:900)))
     }
 
     func testLiveLineRequiresSafeWordingAndGroundedReason() throws {

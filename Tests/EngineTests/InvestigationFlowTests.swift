@@ -57,6 +57,125 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertNil(run.change)
     }
 
+    func testDirectScreenContractReachesTheFirstReviewWithoutASecondRequest() async throws {
+        for provider in [ModelReview.Provider.codex,.apple] {
+            for kind in ["a new endpoint","a change to the existing endpoint","no contract change"] {
+                let desk = Desk(), run = desk.models.live
+                desk.models.provider = provider
+                desk.models.liveEnabled = true
+                let source = "Git birch-web @ abcdef12"
+                let trace = "Screen data birch-web @ abcdef12"
+                let detail = "Existing screen query links to GET demo/app/api/venues/report/route.ts. The backend spec calls for " + kind + "."
+                let turn = UUID()
+                var prompts = [String]()
+                let line = "The prototype supplied the counts, but the plan for the real app calls for \(kind)."
+                run.perform = { _,_,_,prompt in
+                    prompts.append(prompt)
+                    return kind == "no contract change" ? "PASS" : "SAY: \(line)\nSeat availability showed how many seats remained [R2]."
+                }
+                let request = ModelReview.preview(claim:"That demo proves all upgrades are quick.",evidence:[],live:true,structured:provider == .apple)
+                run.advise(desk.models,preview:request,material:ReviewMaterial(work:{
+                    var match = WorkEvidence.Snapshot([(source,"Screen title: Seat availability.")],investigate:{ [(trace,detail)] })
+                    match.changes[source] = self.screen
+                    return match
+                },turnID:turn))
+                try await settle(run)
+                XCTAssertEqual(prompts.count,1)
+                XCTAssertTrue(prompts.first?.contains("[R2] \(trace) · \(detail)") == true)
+                XCTAssertEqual(run.sources.count,2)
+                if kind == "no contract change" {
+                    XCTAssertTrue(run.quiet)
+                } else {
+                    XCTAssertEqual(run.spokenLine,line)
+                    XCTAssertTrue(run.advice(for:turn)?.reason.contains("[R2]") == true)
+                    XCTAssertEqual(run.change,screen)
+                }
+                desk.models.endMeeting()
+            }
+        }
+    }
+
+    func testDirectScreenContractCannotOutliveTheSource() async throws {
+        let desk = Desk(), run = desk.models.live, turn = UUID()
+        desk.models.liveEnabled = true
+        let source = "Git birch-web @ abcdef12"
+        var current = true
+        var held: CheckedContinuation<String,Never>?
+        run.perform = { _,_,_,prompt in
+            XCTAssertTrue(prompt.contains("[R2] Screen data"))
+            return await withCheckedContinuation { held = $0 }
+        }
+        run.advise(desk.models,preview:"Any upgrade is quick.",material:ReviewMaterial(currentSources:{ current },work:{
+            var match = WorkEvidence.Snapshot([(source,"Modified seats.")],investigate:{
+                [("Screen data birch-web @ abcdef12","Existing screen query links to GET demo/app/api/venues/report/route.ts. New endpoint planned.")]
+            })
+            match.changes[source] = self.screen
+            return match
+        },turnID:turn))
+        for _ in 0..<90 where held == nil { try await Task.sleep(for:.milliseconds(8)) }
+        XCTAssertNotNil(held)
+        current = false
+        held?.resume(returning:"SAY: The plan calls for a new way to count seats.\nSeat availability uses demo counts [R2].")
+        try await settle(run)
+        XCTAssertNil(run.spokenLine)
+        XCTAssertNil(run.earlyEvidence)
+        XCTAssertNil(run.advice(for:turn)?.line)
+    }
+
+    func testMatchingOpenersFromDifferentScreensKeepTheirProofSeparate() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.models.liveEnabled = true
+        let first = "Git birch-web @ abcdef12", other = "Git birch-web @ abcdef13"
+        let line = "SAY: A cached list can miss changes made by another person.\n"
+        run.perform = { _,_,_,prompt in
+            if prompt.contains("[R3]") {
+                try await Task.sleep(for:.milliseconds(80))
+                return line + "The calendar refreshes daily [R3]."
+            }
+            return line + "Seat availability reused the seat list [R1]."
+        }
+        run.advise(desk.models,preview:"This view is always current.",material:ReviewMaterial(work:{
+            var sample = WorkEvidence.Snapshot([(first,"A list"),(other,"A calendar")],investigate:{
+                [("Screen data birch-web @ abcdef13","The calendar refreshes daily.")]
+            })
+            sample.changes[first] = self.screen
+            sample.changes[other] = .init(screen:"Calendar",trail:[],observed:"New calendar",context:"",reference:other)
+            return sample
+        },turnID:UUID()))
+        try await settle(run)
+        XCTAssertEqual(run.requests.count,2)
+        XCTAssertEqual(run.change,screen)
+        XCTAssertTrue(run.answer.contains("[R1]"))
+        XCTAssertFalse(run.answer.contains("[R3]"))
+    }
+
+    func testLateScreenTraceKeepsOneOpeningAndItsStrongerIllustration() async throws {
+        let desk = Desk(), run = desk.models.live, turn = UUID()
+        desk.models.liveEnabled = true
+        let line = "The demo was quick because the organizer had already entered the available seats."
+        let reason = "At Seat availability, a restart clears the demo settings [R2]."
+        let follow = "Screen data birch-web @ abcdef12"
+        let source = "Git birch-web @ abcdef12"
+        run.perform = { _,_,_,prompt in
+            "SAY: \(line)\n" + (prompt.contains("[R2]") ? reason : "The seat list was already available [R1].")
+        }
+        run.advise(desk.models,preview:"We can ship every change this quickly.",material:ReviewMaterial(work:{
+            var snapshot = WorkEvidence.Snapshot([(source,"A seat list.")],investigate:{
+                try? await Task.sleep(for:.milliseconds(650))
+                return [(follow,"Existing screen query links to GET demo/app/api/venues/report/route.ts. Settings reset on restart.")]
+            })
+            snapshot.changes[source] = self.screen
+            return snapshot
+        },turnID:turn))
+        try await settle(run)
+        XCTAssertEqual(run.spokenLine,line)
+        XCTAssertLessThan(try XCTUnwrap(run.firstLineMS),550)
+        XCTAssertEqual(run.requests.count,2)
+        XCTAssertNil(run.investigation,"Do not show the same line twice")
+        run.cancel()
+        XCTAssertTrue(run.advice(for:turn)?.reason.contains(reason) == true)
+    }
+
     func testDecisionLeadsAndCitedActionCanStayInTheExampleInEitherOrder() async throws {
         for widerFirst in [false,true] {
             let desk = Desk(), run = desk.models.live

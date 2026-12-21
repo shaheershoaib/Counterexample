@@ -286,7 +286,7 @@ public enum WorkEvidence {
                 if let proof = selected?.proof { screenChanges[title] = proof }
                 // Keep the local filename in Show change. Its wording can imply an edit the patch never made.
                 let location = selected?.proof == nil ? " changed UI files including \(paths)." : "."
-                result.append((title,"\(change.date) author match \(matched)\(location)\(delta) Sample only. Effort unknown."))
+                result.append((title,"\(change.date) author match \(matched)\(location)\(delta) Selected edit. Effort unknown."))
             }
             var focus = sample.first { $0.responsePath.map($0.added.contains) == true } ?? first
             if let file = deltas[focus.sha]?.file {
@@ -590,7 +590,7 @@ public enum WorkEvidence {
             var candidates = relatedRoutes(change.added,for:change)
             // A read actually used by the edited screen outranks a neighboring feature in a merge.
             if candidates.isEmpty, change.files.prefix(2).contains(where:{ $0.hasSuffix(".tsx") }),
-               let files = tree(repo,change.sha) {
+               let files = tree(repo,change.sha,screenTrace:true) {
                 for path in change.files.prefix(2) {
                     let fact = ScreenDataTrace.follow(path,files:files) { file in
                         guard active, safePath(file) else { return nil }
@@ -742,7 +742,7 @@ public enum WorkEvidence {
             return ("Related \(name) @ \(sha.prefix(8))","Existing paths: \(evidence.joined(separator:", ")).\(detail) Similar names only. Feature parity and runs unknown.")
         }
 
-        func tree(_ name: String, _ sha: String, matching: Set<String>? = nil) -> [String]? {
+        func tree(_ name: String, _ sha: String, matching: Set<String>? = nil, screenTrace: Bool = false) -> [String]? {
             git(name,["ls-tree","-r","--format=%(objectmode)%x09%(path)",sha,"--"])?.split(separator:"\n").compactMap {
                 guard $0.hasPrefix("100644\t") || $0.hasPrefix("100755\t") else { return nil }
                 let path = String($0.dropFirst(7))
@@ -752,7 +752,9 @@ public enum WorkEvidence {
                         guard path.contains("/api/") || path.contains("views") || path.contains("test") else { return nil }
                         let lower = path.lowercased()
                         guard matching.contains(where:lower.contains) else { return nil }
-                    } else if !path.hasSuffix(".ts") || !path.contains("api/") { return nil }
+                    } else if !(screenTrace && path.hasSuffix("/BACKEND.md")) {
+                        guard path.hasSuffix(".ts"), path.contains("api/") || (screenTrace && path.contains("server/")) else { return nil }
+                    }
                 }
                 return safePath(path) ? path : nil
             }
