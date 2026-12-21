@@ -58,6 +58,118 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertTrue(ambiguous.records.isEmpty)
     }
 
+    func testLiveSeparatesTwoScreenEditsFromExistingDataAccess() async throws {
+        let screen = "demo/features/reservations/list.tsx", dashboard = "demo/features/reservations/overview.tsx"
+        let existing = "import { list } from '@/lib/api/reservations';\nconst state = response.status;\n"
+        let url = try fixture(repos[0],files:[
+            screen:existing + "<button role=\"listitem\">hidden</button>", dashboard:"<Schedule />",
+            "demo/lib/api/reservations.ts":"// Prototype fakes. Hidden."
+        ],author:"Robin Blue")
+        func edit(_ path: String, _ text: String) throws {
+            try text.write(to:url.appendingPathComponent(path),atomically:true,encoding:.utf8)
+            try git(url,"-c","user.name=Sam Green","-c","user.email=dev@example.invalid","commit","-qam","private")
+        }
+        try edit(dashboard,"<Suspense fallback={null}>\n  <Schedule />\n</Suspense>")
+        try edit(screen,existing + "<div role=\"listitem\">\n<button>hidden</button>\n</div>\n// fetch('/api/delete')\n// response.email")
+        try git(url,"update-ref","refs/remotes/origin/main","HEAD")
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let first = try XCTUnwrap(result.records.first?.1)
+        XCTAssertTrue(first.contains("screen readers") && first.contains("list entry"),first)
+        let second = try XCTUnwrap(result.records.dropFirst().first?.1)
+        XCTAssertTrue(second.contains("blank") && second.contains("loading"),second)
+        XCTAssertFalse(second.contains("screen readers"))
+        let text = result.records.map { $0.1 }.joined()
+        for forbidden in ["listitem","div","Suspense","hidden","fetch","email","status"] {
+            XCTAssertFalse(text.contains(forbidden),forbidden)
+        }
+        XCTAssertTrue(text.contains("Snapshot only"))
+        let check = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
+        XCTAssertFalse(check.map { $0.1 }.joined().contains("screen readers"))
+    }
+
+    func testLiveRecognizesReuseOnlyForTheSameExistingListInOneFile() async throws {
+        let screen = "demo/features/reservations/calendar.tsx", other = "demo/seating.tsx"
+        let original = "const seats = result?.availableChairs ?? [];"
+        let next = "const seats = useMemo(() => result?.availableChairs ?? [], [result]);"
+        let url = try fixture(repos[0],files:[screen:original,other:"<button role=\"listitem\"/>"],author:"Robin Blue")
+        for value in [next,original,next.replacing("availableChairs",with:"different")] {
+            try value.write(to:url.appendingPathComponent(screen),atomically:true,encoding:.utf8)
+            try "<div role=\"listitem\"/>".write(to:url.appendingPathComponent(other),atomically:true,encoding:.utf8)
+            try git(url,"-c","user.name=Sam Green","-c","user.email=dev@example.invalid","commit","-qam","private")
+            try git(url,"update-ref","refs/remotes/origin/main","HEAD")
+            let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+            let record = try XCTUnwrap(result.records.first?.1)
+            XCTAssertEqual(record.contains("reuses the existing list"),value == next,record)
+            if value == next {
+                XCTAssertTrue(record.contains(screen))
+                XCTAssertFalse(record.contains("screen readers") || record.contains(other),record)
+            }
+            XCTAssertFalse(record.contains("availableChairs") || record.contains("useMemo"))
+        }
+    }
+
+    func testReorderingFieldsInAResponseDoesNotCreateAnInventedChange() async throws {
+        let screen = "demo/features/reservations/calendar.tsx", route = "demo/app/api/reservations/route.ts"
+        let repo = try fixture(repos[0],files:[screen:"<input />",
+            route:"return Response.json({ price: x, discount: y });"],author:"Robin Blue")
+        try "return Response.json({ discount: y, price: x });".write(to:repo.appendingPathComponent(route),atomically:true,encoding:.utf8)
+        try "<select />".write(to:repo.appendingPathComponent(screen),atomically:true,encoding:.utf8)
+        try git(repo,"-c","user.name=Sam Green","-c","user.email=dev@example.invalid","commit","-qam","private")
+        try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let fact = try XCTUnwrap(result.records.first?.1)
+        XCTAssertFalse(fact.contains("returns the"),fact)
+        XCTAssertTrue(fact.contains("selection menu"),fact)
+    }
+
+    func testSameEditAddsAFieldToTheResponseAndTheScreen() async throws {
+        let screen = "demo/features/reservations/calendar.tsx"
+        let api = "demo/app/api/reservations/route.ts"
+        let url = try fixture(repos[0],files:[screen:"const price = response.price;",
+            api:"return Response.json({ price: room.price });"],author:"Robin Blue")
+        for (path,text) in [screen:"const rate = response.discount;",
+                            api:"return Response.json({ discount: room.rate, operatorCode: secretKey });"] {
+            try text.write(to:url.appendingPathComponent(path),atomically:true,encoding:.utf8)
+        }
+        try git(url,"-c","user.name=Sam Green","-c","user.email=dev@example.invalid","commit","-qam","private")
+        try git(url,"update-ref","refs/remotes/origin/main","HEAD")
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let fact = try XCTUnwrap(result.records.first?.1)
+        for term in ["reads the discount","returns the discount","returns the price",api] { XCTAssertTrue(fact.contains(term),fact) }
+        for term in ["room.rate","operatorCode","secretKey","required"] { XCTAssertFalse(fact.contains(term)) }
+    }
+
+    func testMatchedServiceActionBeatsAnotherContributorsLargerChange() async throws {
+        let screen = "demo/features/reservations/calendar.tsx"
+        let api = "demo/app/api/reservations"
+        let url = try fixture(repos[0],files:[screen:"const fee = response.total;"],author:"Robin Blue")
+        try git(url,"switch","-qc","edit")
+        func save(_ author:String, _ path:String, _ content:String) throws {
+            let file = url.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try content.write(to:file,atomically:true,encoding:.utf8)
+            try git(url,"add",".")
+            try git(url,"-c","user.name=\(author)","-c","user.email=dev@example.invalid","commit","-qm","private")
+        }
+        try save("Robin Blue",api + "/transfer/route.ts","export function POST() { switch(action) { case 'transfer': case 'undo': break } }")
+        try "const when = response.deadline;\n// response.password".write(to:url.appendingPathComponent(screen),atomically:true,encoding:.utf8)
+        try save("Sam Green",api + "/deadlines/route.ts","export function GET() { return Response.json({deadline: booking.deadline}) }")
+        try save("Sam Green",screen,"const when = response.deadline;\n<input />")
+        try git(url,"switch","-q","main")
+        try git(url,"-c","user.name=Lee Doe","-c","user.email=dev@example.invalid","merge","-q","--no-ff","edit","-m","merge")
+        try git(url,"update-ref","refs/remotes/origin/main","HEAD")
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let change = try XCTUnwrap(result.records.dropFirst().first)
+        XCTAssertTrue(change.1.contains("reads the deadline") && change.1.contains("reads the total"),change.1)
+        XCTAssertFalse(change.1.contains("password"))
+        let investigate = try XCTUnwrap(result.investigate)
+        let traced = await investigate()
+        let direct = try XCTUnwrap(traced.first)
+        XCTAssertTrue(direct.0.suffix(8) == change.0.suffix(8))
+        XCTAssertTrue(direct.1.contains("Same commit") && direct.1.contains("deadlines/route.ts") && direct.1.contains("GET"),direct.1)
+        XCTAssertFalse(direct.1.contains("transfer"))
+    }
+
     func testFolderProbeRejectsMissingAndLinkedDirectories() async throws {
         XCTAssertFalse(WorkEvidence.canList(root))
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:false)
@@ -112,7 +224,7 @@ final class WorkEvidenceTests: XCTestCase {
         let snapshot = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
         let investigate = try XCTUnwrap(snapshot.investigate)
         let details = await investigate().map { $0.0 + " " + $0.1 }.joined(separator:" ")
-        for expected in ["merge","reservations/transfer","in memory","POST","undo","manager transfer","orchid-web","no exact route"] {
+        for expected in ["merge","individual authorship unknown","reservations/transfer","in memory","POST","undo","manager transfer","orchid-web","no exact route"] {
             XCTAssertTrue(details.contains(expected),expected)
         }
         for unsafe in ["hidden","donations","Robin","Sam","move()","refund"] { XCTAssertFalse(details.contains(unsafe),unsafe) }

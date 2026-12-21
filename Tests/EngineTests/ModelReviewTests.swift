@@ -11,12 +11,36 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("possible match"))
                 XCTAssertTrue(prompt.contains("conditional"))
                 XCTAssertTrue(prompt.contains("moved a sign"))
+                XCTAssertTrue(prompt.contains("nontechnical"))
+                XCTAssertTrue(prompt.contains("who can do what"))
+                XCTAssertTrue(prompt.contains("wider change"))
+                XCTAssertTrue(prompt.contains("server work"))
             }
             XCTAssertTrue(primary.contains("directly observed change"))
             XCTAssertTrue(primary.contains("hypothetical"))
+            XCTAssertEqual(primary.contains("both mandatory lines"),!onDevice)
             XCTAssertFalse(primary.contains("Cite both"))
             XCTAssertFalse(extra.contains("directly observed change"))
             XCTAssertTrue(extra.contains("Start with the new action"))
+            XCTAssertTrue(extra.contains("ceiling permit"))
+            XCTAssertTrue(extra.contains("one fact only the new source supplies"))
+            XCTAssertTrue(extra.contains("under twenty words"))
+            XCTAssertEqual(extra.contains("a label alone"),!onDevice)
+            XCTAssertFalse(extra.contains("WHY:"))
+        }
+    }
+
+    func testLiveAudienceAndSourceRulesAlsoApplyWithoutAttributableChanges() {
+        for structured in [false,true] {
+            let preview = ModelReview.preview(claim:"Their team built the entire dashboard on their own system in a day.",
+                                              evidence:[],live:true,structured:structured)
+            XCTAssertTrue(preview.contains("another system"))
+            XCTAssertTrue(preview.contains("nontechnical"))
+            XCTAssertTrue(preview.contains("hypothetical"))
+            XCTAssertFalse(preview.contains("[R"))
+            XCTAssertEqual(preview.contains("SAY:"),!structured)
+            let check = ModelReview.preview(claim:"We updated a label.",evidence:[],structured:structured)
+            XCTAssertFalse(check.contains("nontechnical"))
         }
     }
 

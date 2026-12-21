@@ -14,8 +14,9 @@ public enum WorkEvidence {
         let author: String
         let date: String
         let sha: String
-        let files: [String]
+        var files: [String]
         var added: Set<String> = []
+        var responsePath: String?
     }
 
     public static func inspect(root: URL, claim: String, project: String?, repositories: [String]) async -> [(String,String)] {
@@ -237,8 +238,13 @@ public enum WorkEvidence {
                         (words.isDisjoint(with:["prototype","mockup","demo"]) || (name + "/" + path).contains(#/(?i)\b(prototype|demo|mockup|studio)\b/#))
                     }
                     if !ui.isEmpty {
-                        changes.append(Change(name:name,author:fields[2],date:fields[1],sha:fields[0],files:ui,
-                                              added:Set(edits.filter { $0.first == "A" }.map { String($0.dropFirst(2)) })))
+                        var change = Change(name:name,author:fields[2],date:fields[1],sha:fields[0],files:ui,
+                                            added:Set(edits.filter { $0.first == "A" }.map { String($0.dropFirst(2)) }))
+                        if live, changes.count < 2 {
+                            let routes = relatedRoutes(Set(edits.map { String($0.dropFirst(2)) }),for:change)
+                            if routes.count == 1 { change.responsePath = routes.first }
+                        }
+                        changes.append(change)
                     }
                 }
             }
@@ -254,40 +260,125 @@ public enum WorkEvidence {
                 return []
             }
             limitation = nil
+            let sample = Array(changes.prefix(2))
+            let deltas = live ? editDetails(sample) : [:]
             var result: [(String,String)] = []
-            for change in changes.prefix(2) {
-                let paths = change.files.prefix(2).map { path in
+            for change in sample {
+                let selected = deltas[change.sha]
+                let paths = (selected?.file.map { [$0] } ?? Array(change.files.prefix(2))).map { path in
                     live ? (change.added.contains(path) ? "added " : "modified ") + path : path
                 }.joined(separator:", ")
                 let matched = change.author.split(separator:" ").first ?? ""
-                let delta = live && result.isEmpty ? markupDelta(change) : ""
+                let delta = selected?.detail ?? ""
                 result.append(("Git \(change.name) @ \(change.sha.prefix(8))",
                                "\(change.date) author match \(matched) changed UI files including \(paths).\(delta) Sample only. Effort unknown."))
             }
-            matched = first
+            var focus = sample.first { $0.responsePath.map($0.added.contains) == true } ?? first
+            if let file = deltas[focus.sha]?.file {
+                focus.files = [file]
+            }
+            matched = focus
             return result + architecture(first,names:names)
         }
 
-        // Report only fixed vocabulary from changed lines. No patch text leaves the lookup.
-        func markupDelta(_ change: Change) -> String {
-            guard let patch = git(change.name,["diff-tree","--root","-r","-p","--no-commit-id","--no-renames",
-                "--no-ext-diff","--no-textconv","--unified=0",change.sha,"--"] + change.files.prefix(2)) else { return "" }
-            var before = Set<String>(), after = Set<String>()
-            for row in patch.split(separator:"\n") where row.first == "+" || row.first == "-" {
-                guard active else { return "" }
-                guard row.count < 1500, let tag = row.firstMatch(of:#/<(button|select|option|input|form|label|dialog|textarea|table|div|span|a|ul|li|nav|section)(?=[\s/>]|$)([^<>]*)/#) else { continue }
-                let role = tag.2.firstMatch(of:#/\srole=["'](button|listitem|list|tab|tablist|dialog|switch|checkbox|menuitem|menu|alert|status|option|navigation|row|grid|link)["']/#)
-                guard role != nil || !["a","div","span","li","ul","section"].contains(String(tag.1)) else { continue }
-                let fact = String(tag.1) + (role.map { " with role " + $0.1 } ?? "")
-                if row.first == "+" { after.insert(fact) } else { before.insert(fact) }
+        // One bounded read for both samples. Compare within a file and commit only.
+        // Return fixed vocabulary, never patches, identifiers or displayed text.
+        func editDetails(_ changes: [Change]) -> [String:(file:String?,detail:String)] {
+            let files = changes.flatMap { $0.files.prefix(2) } + changes.compactMap(\.responsePath)
+            guard let output = git(changes[0].name,["show","--no-walk=unsorted","--format=%x00%H%x00","--root","-p",
+                "--no-ext-diff","--no-textconv","--no-renames","--no-show-signature","--no-notes","--no-decorate",
+                "--unified=999999","--no-color","--dst-prefix=b/"] + changes.map(\.sha) + ["--"] + files) else { return [:] }
+            let sections = output.components(separatedBy:"\0")
+            var result: [String:(file:String?,detail:String)] = [:]
+            for i in stride(from:1,to:sections.count - 1,by:2) {
+                guard let change = changes.first(where:{ $0.sha == sections[i] }), active else { continue }
+                var best: (path:String,priority:Int,text:String)?, response = ""
+                for patch in sections[i+1].components(separatedBy:"\ndiff --git ").dropFirst() {
+                    let lines = patch.split(separator:"\n")
+                    guard let header = lines.first(where:{ $0.hasPrefix("+++ b/") }) else { continue }
+                    let path = String(header.dropFirst(6)), service = path == change.responsePath
+                    guard service || change.files.prefix(2).contains(path),
+                          let delta = lineChanges(lines.drop(while:{ !$0.hasPrefix("@@") }),service:service) else { continue }
+                    if service { response = " Same edit in \(path).\(delta.text)" }
+                    else if delta.priority > best?.priority ?? -1 { best = (path,delta.priority,delta.text) }
+                }
+                if let best, let service = change.responsePath {
+                    var selected = change
+                    selected.files = [best.path]
+                    if relatedRoutes([service],for:selected).isEmpty { response = "" }
+                }
+                result[change.sha] = (best?.path,(best?.text ?? "") + response)
             }
+            return result
+        }
+
+        private static let fields: Set<String> = ["deadline","total","amount","date","time","status","price","name","address",
+                                                   "capacity","quantity","balance","discount","owner","description","priority","availability"]
+
+        // Prefer changes to data over a reused list, then fall back to the clearest screen detail.
+        func lineChanges(_ lines: ArraySlice<Substring>, service: Bool) -> (priority:Int,text:String)? {
+            var before = Set<String>(), after = Set<String>(), oldLists = Set<String>(), newLists = Set<String>()
+            var oldFields = Set<String>(), newFields = Set<String>()
+            // The bounded patch includes the entire file. Comment boundaries can sit
+            // far from the edit and differ between the old and new version.
+            var oldBlock = false, newBlock = false
+            for row in lines {
+                guard active else { return nil }
+                let starts = row.contains("/*"), ends = row.contains("*/")
+                let added = row.first == "+", removed = row.first == "-"
+                if starts || ends {
+                    if !added { oldBlock = !ends }
+                    if !removed { newBlock = !ends }
+                    continue
+                }
+                guard (added && !newBlock) || (removed && !oldBlock), row.utf8.count < 1500 else { continue }
+                let line = row.dropFirst().trimmingCharacters(in:.whitespaces)
+                guard !line.hasPrefix("//"), !line.hasPrefix("/*"), !line.hasPrefix("*") else { continue }
+                if service {
+                    guard let object = line.wholeMatch(of:#/return\s+(?:ok|json|Response\.json|NextResponse\.json)\(\{([\w.,\s:]+)\}\);?/#) else { continue }
+                    for part in object.1.split(separator:",") {
+                        guard let field = part.wholeMatch(of:#/\s*(\w+)\s*(?::\s*[\w.]+\s*)?/#),
+                              Self.fields.contains(String(field.1)) else { continue }
+                        if row.first == "+" { newFields.insert(String(field.1)) } else { oldFields.insert(String(field.1)) }
+                    }
+                } else if let field = line.wholeMatch(of:#/(?:const|let|var)\s+\w+\s*=\s*(?:response|data|result)\??\.(\w+)\s*;?/#),
+                          Self.fields.contains(String(field.1)) {
+                    if row.first == "+" { newFields.insert(String(field.1)) } else { oldFields.insert(String(field.1)) }
+                } else if line.hasPrefix("const "), line.contains("??") {
+                    let compact = line.filter { !$0.isWhitespace }.trimmingCharacters(in:CharacterSet(charactersIn:";"))
+                    if row.first == "-", let list = compact.wholeMatch(of:#/const(\w+)=(\w+)(\??\.\w+\?\?\[\])/#) {
+                        oldLists.insert("const\(list.1)=useMemo(()=>\(list.2)\(list.3),[\(list.2)])")
+                    } else if row.first == "+" { newLists.insert(compact) }
+                } else if let fact = observation(line) {
+                    if row.first == "+" { after.insert(fact) } else { before.insert(fact) }
+                }
+            }
+            if oldFields != newFields {
+                let action = service ? "returns the " : "reads the "
+                let removed = oldFields.subtracting(newFields).sorted().first.map { " Removed line: \(action)\($0)." } ?? ""
+                let added = newFields.subtracting(oldFields).sorted().first.map { " Added line: \(action)\($0)." } ?? ""
+                return (2,removed + added)
+            }
+            if !oldLists.isDisjoint(with:newLists) {
+                return (1," The screen reuses the existing list while its input stays the same.")
+            }
+            guard before != after else { return nil }
             let removed = before.subtracting(after).sorted().prefix(2)
             let added = after.subtracting(before).sorted().prefix(2)
-            guard !removed.isEmpty || !added.isEmpty else { return "" }
-            var detail = " Markup in changed lines only."
+            var detail = ""
             if !removed.isEmpty { detail += " Removed lines: " + removed.joined(separator:", ") + "." }
             if !added.isEmpty { detail += " Added lines: " + added.joined(separator:", ") + "." }
-            return detail
+            return (0,detail)
+        }
+
+        func observation(_ line: String) -> String? {
+            if line.contains(#/<Suspense\s+fallback=\{null\}/#) { return "blank area while loading" }
+            guard let tag = line.firstMatch(of:#/<(button|select|option|input|form|label|dialog|textarea|table|div|span|a|ul|li|nav|section)(?=[\s/>]|$)([^<>]*)/#) else { return nil }
+            let control = ["button":"button","select":"selection menu","option":"choice","input":"entry field","form":"form",
+                           "label":"label","dialog":"dialog","textarea":"text box","table":"table","nav":"navigation"][String(tag.1)]
+            guard let role = tag.2.firstMatch(of:#/\srole=["'](button|listitem|list|tab|dialog|switch|checkbox|menu|alert|status|option|navigation|row|grid|link)["']/#) else { return control }
+            let purpose = role.1 == "listitem" ? "list entry" : String(role.1)
+            return "\(control ?? "group") marked as a \(purpose) for screen readers"
         }
 
         // Rank paths locally. Never turn a similar feature into an author or a meeting link.
@@ -356,36 +447,56 @@ public enum WorkEvidence {
             return merge
         }
 
-        func trace(_ change: Change, head: String, names: [String], catalog: [String]) -> [(String,String)] {
-            let repo = change.name
-            let allowed = trusted(names,catalog:catalog,families:[])
-            guard allowed.contains(repo), revision(repo) == head else { return [] }
-            let merge = enclosingMerge(change,head:head)
-            let ref = merge ?? change.sha
-            guard let files = git(repo,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
-                                        "--no-textconv","--name-status","--diff-filter=AM"] +
-                                  (merge == nil ? [ref] : [ref+"^1",ref]) + ["--"]) else { return [] }
-            let candidates = files.split(separator:"\n").compactMap { row -> String? in
-                let path = String(row.dropFirst(2))
-                guard row.hasPrefix("A\t"), safePath(path),
-                      path.contains(#/(?:/api/.*?/route\.[jt]s|/(?:views|routes|controllers|handlers)[^/]*\.(?:py|rb|go|ts|js|php))$/#) else { return nil }
+        func relatedRoutes(_ paths: Set<String>, for change: Change) -> [String] {
+            paths.filter { path in
+                guard active, path.contains(#/(?:/api/.*?/route\.[jt]s|/(?:views|routes|controllers|handlers)[^/]*\.(?:py|rb|go|ts|js|php))$/#),
+                      safePath(path) else { return false }
                 let components = path.split(separator:"/")
                 for file in change.files.prefix(3) {
                     let source = file.split(separator:"/")
                     let shared = zip(components,source).prefix(while:{ $0 == $1 }).count
                     let left = featureTerms(source.dropFirst(shared).joined(separator:"/"))
                     let right = featureTerms(components.dropFirst(shared).joined(separator:"/"))
-                    if !left.isDisjoint(with:right) { return path }
+                    if !left.isDisjoint(with:right) { return true }
                 }
-                return nil
+                return false
+            }.sorted()
+        }
+
+        func trace(_ change: Change, head: String, names: [String], catalog: [String]) -> [(String,String)] {
+            let repo = change.name
+            let allowed = trusted(names,catalog:catalog,families:[])
+            guard allowed.contains(repo), revision(repo) == head else { return [] }
+            var candidates = relatedRoutes(change.added,for:change)
+            // A read actually used by the edited screen outranks a neighboring feature in a merge.
+            if candidates.isEmpty, change.files.prefix(2).contains(where:{ $0.hasSuffix(".tsx") }),
+               let files = tree(repo,change.sha) {
+                for path in change.files.prefix(2) {
+                    let fact = ScreenDataTrace.follow(path,files:files) { file in
+                        guard active, safePath(file) else { return nil }
+                        return git(repo,["cat-file","blob",change.sha + ":" + file])
+                    }
+                    if let fact, active, revision(repo) == head {
+                        return [("Screen data \(repo) @ \(change.sha.prefix(8))",fact)]
+                    }
+                }
+            }
+            let merge = candidates.isEmpty ? enclosingMerge(change,head:head) : nil
+            let ref = merge ?? change.sha
+            if candidates.isEmpty {
+                guard let files = git(repo,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
+                                            "--no-textconv","--name-only","--diff-filter=A"] +
+                                      (merge == nil ? [ref] : [ref+"^1",ref]) + ["--"]) else { return [] }
+                candidates = relatedRoutes(Set(files.split(separator:"\n").map(String.init)),for:change)
             }
             let description = merge == nil ? "Same commit" : "Wider merge containing the matched edit, individual authorship unknown"
             var best: (path:String, fact:String, score:Int)?
             for path in candidates.prefix(5) {
-                guard let code = git(repo,["cat-file","blob",ref+":"+path]) else { continue }
+                guard let raw = git(repo,["cat-file","blob",ref+":"+path]) else { continue }
+                let code = ScreenDataTrace.codeOnly(raw)
                 let methods = Set(code.matches(of:#/(?:function\s+|def\s+|@router\.)(?i:(get|put|post|patch|delete))\s*\(/#).map { $0.1.uppercased() })
                 guard !methods.isEmpty else { continue }
-                let header = code.prefix(1200).lowercased()
+                let header = raw.prefix(1200).lowercased()
                 let notes = header.split(whereSeparator:{ ".!?\n".contains($0) }).filter {
                     !$0.contains(#/\b(?:no|not|never|without|replaces?|replaced|formerly|previously|removed|instead|unlike|obsolete|deprecated)\b/#)
                 }
@@ -458,7 +569,7 @@ public enum WorkEvidence {
                 guard clients.count == 1, let client = clients.first,
                       let text = git(change.name,["cat-file","blob",change.sha + ":" + client]) else { continue }
                 let header = text.prefix(1200).lowercased().replacingOccurrences(of:#"[\s*]+"#,with:" ",options:.regularExpression)
-                var facts = ["UI references \(client)"]
+                var facts = [(live ? "Snapshot only. " : "") + "UI references \(client)"]
                 if header.contains(#/\bprototype\b/#) { facts.append("prototype") }
                 if header.contains(#/\b(prototype fakes?|mock (responses?|data)|fake routes?|fixture data)\b/#) { facts.append("fake or mock API data") }
                 if header.contains("viewing as") && header.contains("role") { facts.append("simulated role selection") }

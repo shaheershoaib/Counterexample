@@ -31,6 +31,45 @@ final class InvestigationFlowTests: XCTestCase {
 
     private let paired = "SAY: A single order status can hide a partial delivery.\nThe order has only one status [R2].\nWHY: If the first box marks the order delivered, the second box could stop showing as outstanding."
 
+    func testLiveSpeaksAboutWhatPeopleCanDoInEitherSourceOrder() async throws {
+        for widerFirst in [false,true] {
+            let desk = Desk(), run = desk.models.live
+            desk.manual = true
+            desk.retaining = false
+            desk.models.liveEnabled = true
+            let turn = UUID(), first = "Changing how seats appear tells us little about who can move a reservation."
+            let extra = "Moving a reservation could give away a seat someone else still holds."
+            var held: CheckedContinuation<String,Never>?
+            var calls = 0
+            run.perform = { _,_,_,prompt in
+                calls += 1
+                let wider = prompt.contains("[R2]")
+                XCTAssertTrue(prompt.contains("nontechnical"))
+                XCTAssertTrue(prompt.contains("who can do what"))
+                XCTAssertTrue(prompt.contains("wider change"))
+                XCTAssertTrue(prompt.contains("screen readers"))
+                XCTAssertEqual(prompt.contains("individual authorship unknown"),wider)
+                if wider != widerFirst { return await withCheckedContinuation { held = $0 } }
+                return wider ? "SAY: \(extra)\nThe wider change includes transfers [R2]." :
+                    "SAY: \(first)\nThe edit concerns seat announcements [R1]."
+            }
+            run.advise(desk.models,preview:ModelReview.preview(claim:"Every booking change is easy.",evidence:[],live:true),
+                material:ReviewMaterial(work:{ WorkEvidence.Snapshot([("Sample","Seat choice for screen readers.")],investigate:{
+                    [("Wider merge","Transfer action, individual authorship unknown.")]
+                }) },turnID:turn))
+            for _ in 0..<100 where held == nil || run.spokenLine == nil { try await Task.sleep(for:.milliseconds(8)) }
+            XCTAssertEqual(run.spokenLine,widerFirst ? extra : first)
+            held?.resume(returning:widerFirst ? "SAY: \(first)\nThe edit concerns seat announcements [R1]." :
+                "SAY: \(extra)\nThe wider change includes transfers [R2].")
+            try await settle(run)
+            XCTAssertEqual(calls,2)
+            let saved = try XCTUnwrap(run.advice(for:turn))
+            XCTAssertEqual(saved.line,widerFirst ? extra : first)
+            XCTAssertEqual(saved.investigation?.line,widerFirst ? nil : extra)
+            XCTAssertTrue(run.recommendation.contains(widerFirst ? "[R2]" : "[R1]"))
+        }
+    }
+
     func testAdditionalEvidenceCannotDelayOrReplaceTheFirstPoint() async throws {
         for action in ["complete","withdraw","interrupt","invalid","spoof","off"] {
             let desk = Desk(), run = desk.models.live

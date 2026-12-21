@@ -1,4 +1,7 @@
 # Counterexample project facts
+
+For Live evidence, verify the matched edit independently from the behavior of the surrounding screen. Test two authors, unrelated features in the same commit, response fields, comments and missing links with WorkEvidenceTests. ScreenDataTrace recognizes a limited static query pattern. Report that context separately from the edit. Check everyday wording, citations and a new fact in the additional example using both completion orders. Do not infer delivery or effort from a source hit.
+
 Personal macOS app by Shaheer Shoaib. The shaheershoaib/Counterexample repository integrates on main through pull requests from codex/ branches. Never push any history from the original local pilot. Keep recordings, client examples, credentials and work exports out of git. Use Shaheer Shoaib's personal GitHub identity for this repository.
 
 Performance CI reads the shared scale.pyz bundle (stored unchanged as .ci/performance/scale.py) and swift_scope.py from the PR base, or from the pinned bootstrap for the original base only. Run python3 -I .ci/performance/test_swift_scope.py for the scope tests. The Swift supplement runs only after a successful shared check without a report. It checks changed traversal, Git and Live review work using the bundled validator. Recheck scope when moving that code. A failed probe and an incorrect value both block. Inspect Swift test stderr and the first Git read time before changing the probe.
