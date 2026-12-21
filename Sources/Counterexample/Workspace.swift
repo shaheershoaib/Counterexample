@@ -424,15 +424,11 @@ private struct Focus: View {
                         Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
                     }
                 }
-                Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
-                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                if let change = run.change {
-                    MatchedChange(change:change).id(run.turnID)
-                }
-                if let detail = run.investigation {
-                    InvestigatedExample(detail:detail,copy:desk.copy,primaryChange:run.change).id(run.turnID)
-                } else if let example = run.example {
-                    PreparedExample(text:example,copy:desk.copy).id(run.turnID)
+                if let turn = run.turnID, let advice = run.advice(for:turn) {
+                    LiveSupport(advice:advice,copy:desk.copy).id(turn)
+                } else {
+                    Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
+                        .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 }
                 if run.spokenLine == nil {
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }

@@ -351,7 +351,9 @@ final class ReviewRun: ObservableObject {
         func validate(_ line: String?, reason: String) throws {
             guard let line else { return }
             for (label,action) in primaryActions where reason.contains(label) {
-                guard line.localizedCaseInsensitiveContains(action) else { throw ModelReview.Failure.mismatchedEdit }
+                guard line.localizedCaseInsensitiveContains(action) || reason.localizedCaseInsensitiveContains(action) else {
+                    throw ModelReview.Failure.mismatchedEdit
+                }
             }
         }
 
@@ -755,80 +757,69 @@ struct AssessmentText: View {
     }
 }
 
-struct MatchedChange: View {
-    let change: WorkEvidence.ScreenChange
+struct LiveSupport: View {
+    let advice: TurnAdvice
+    let copy: (String) -> Void
     @State private var expanded = false
 
+    private var example: String? { advice.investigation?.line ?? advice.example }
+
+    var title: String {
+        let change = advice.change ?? advice.investigation?.change
+        guard change != nil || example != nil else { return "Why this matters" }
+        return (expanded ? "Hide example" : "Show example") + (change.map { " · " + $0.screen } ?? "")
+    }
+
     var body: some View {
-        VStack(alignment:.leading,spacing:7) {
-            Button {
-                expanded.toggle()
-            } label: {
-                HStack(alignment:.firstTextBaseline,spacing:6) {
-                    Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.caption.bold())
-                    Text(expanded ? "Hide change" : "Show change").fontWeight(.semibold)
-                    Text(verbatim:"· " + change.screen)
-                }.font(.callout).fixedSize(horizontal:false,vertical:true).padding(.vertical,2)
-            }.buttonStyle(.borderless)
-                .accessibilityIdentifier("ShowChange")
-                .accessibilityLabel((expanded ? "Hide change for " : "Show change for ") + change.screen)
-            if expanded {
-                VStack(alignment:.leading,spacing:6) {
-                    if change.trail.count > 1 {
-                        Label(change.trail.joined(separator:" › "),systemImage:"map")
-                            .font(.callout.weight(.semibold))
+        if advice.line == nil {
+            if !advice.reason.isEmpty {
+                Text(verbatim:advice.reason).font(.readingBody).lineSpacing(2).textSelection(.enabled)
+            }
+        } else if !advice.reason.isEmpty || example != nil || advice.change != nil {
+            VStack(alignment:.leading,spacing:7) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(alignment:.firstTextBaseline,spacing:6) {
+                        Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.caption.bold())
+                        Text(verbatim:title).fontWeight(.semibold)
+                    }.font(.callout).fixedSize(horizontal:false,vertical:true).padding(.vertical,3)
+                }.buttonStyle(.borderless)
+                    .accessibilityIdentifier("LiveSupport")
+                    .accessibilityLabel(title)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                if expanded {
+                    VStack(alignment:.leading,spacing:7) {
+                        if !advice.reason.isEmpty {
+                            Text(verbatim:advice.reason).font(.readingBody)
+                        }
+                        if let example {
+                            Text(verbatim:example).font(.readingBody.weight(.medium))
+                            if let detail = advice.investigation, detail.reason != advice.reason {
+                                Text(verbatim:detail.reason).font(.callout).foregroundStyle(.secondary)
+                            }
+                            Button("Copy example") { copy(example) }.buttonStyle(.borderless).controlSize(.small)
+                        }
+                        if let change = advice.change { proof(change) }
+                        if let change = advice.investigation?.change, change != advice.change { proof(change) }
                     }
-                    Text(verbatim:change.observed).font(.readingBody)
-                    if !change.context.isEmpty {
-                        Text(verbatim:change.context).font(.callout).foregroundStyle(.secondary)
+                    .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    .padding(.leading,12).overlay(alignment:.leading) {
+                        Capsule().fill(.tint.opacity(0.5)).frame(width:2)
                     }
-                    Text(verbatim:change.reference).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                .padding(.leading,12).overlay(alignment:.leading) {
-                    Capsule().fill(.tint.opacity(0.5)).frame(width:2)
                 }
             }
         }
     }
-}
 
-struct InvestigatedExample: View {
-    let detail: LiveExample
-    let copy: (String) -> Void
-    var primaryChange: WorkEvidence.ScreenChange?
-
-    var body: some View {
-        VStack(alignment:.leading,spacing:6) {
-            HStack {
-                Label("Example from sources",systemImage:"text.magnifyingglass")
-                    .font(.callout.weight(.semibold)).foregroundStyle(.tint)
-                Spacer()
-                Button("Copy example") { copy(detail.line) }.buttonStyle(.borderless).controlSize(.small)
-            }
-            Text(verbatim:detail.line).font(.readingBody.weight(.medium)).lineSpacing(2)
-            Text(verbatim:detail.reason).font(.callout).foregroundStyle(.secondary).lineSpacing(2)
-            if let change = detail.change, change != primaryChange {
-                MatchedChange(change:change).id(change.reference)
-            }
-        }.fixedSize(horizontal:false,vertical:true).textSelection(.enabled).padding(.top,4)
-    }
-}
-
-struct PreparedExample: View {
-    let text: String
-    let copy: (String) -> Void
-
-    var body: some View {
-        DisclosureGroup {
-            VStack(alignment:.leading,spacing:6) {
-                Text(verbatim:text).font(.readingBody).lineSpacing(2)
-                    .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                Button("Copy example") { copy(text) }.buttonStyle(.borderless).controlSize(.small)
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,5)
-        } label: {
-            Label("If they ask why",systemImage:"text.bubble").font(.callout.weight(.medium))
+    @ViewBuilder private func proof(_ change: WorkEvidence.ScreenChange) -> some View {
+        Label(change.trail.isEmpty ? change.screen : change.trail.joined(separator:" › "),systemImage:"map")
+            .font(.callout.weight(.semibold)).padding(.top,3)
+        Text(verbatim:change.observed).font(.readingBody)
+        if !change.context.isEmpty {
+            Text(verbatim:change.context).font(.callout).foregroundStyle(.secondary)
         }
+        Text(verbatim:change.reference).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
     }
 }
 

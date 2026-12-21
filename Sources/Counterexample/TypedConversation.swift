@@ -118,18 +118,7 @@ struct TypedConversation: View {
             Text(verbatim:line).font(current ? .questionTitle : .system(size:18,weight:.medium,design:.serif))
                 .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
-        if !advice.reason.isEmpty {
-            Text(verbatim:advice.reason).font(.readingBody).foregroundStyle(.secondary)
-                .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-        }
-        if let change = advice.change {
-            MatchedChange(change:change).id(change.reference)
-        }
-        if let detail = advice.investigation {
-            InvestigatedExample(detail:detail,copy:desk.copy,primaryChange:advice.change)
-        } else if let example = advice.example {
-            PreparedExample(text:example,copy:desk.copy).id(example)
-        }
+        LiveSupport(advice:advice,copy:desk.copy)
         if !advice.status.isEmpty && (!current || run.quiet) {
             Text(advice.status).font(.callout).foregroundStyle(.secondary)
         }

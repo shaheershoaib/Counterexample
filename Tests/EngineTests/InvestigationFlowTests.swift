@@ -57,6 +57,39 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertNil(run.change)
     }
 
+    func testDecisionLeadsAndCitedActionCanStayInTheExampleInEitherOrder() async throws {
+        for widerFirst in [false,true] {
+            let desk = Desk(), run = desk.models.live
+            desk.models.liveEnabled = true
+            let ask = "Can two people still book the last seat at the same time?"
+            let point = "Two people could still get the same seat."
+            let phrase = "reusing the existing list of seats"
+            var held: CheckedContinuation<String,Never>?
+            run.perform = { _,_,_,prompt in
+                let wider = prompt.contains("[R2]")
+                if wider != widerFirst { return await withCheckedContinuation { held = $0 } }
+                let line = wider ? "SAY: \(point)" : "ASK: \(ask)"
+                let extra = wider ? " with sample seats [R2]" : ""
+                return line + "\nREASON: The Seat availability change covered \(phrase) [R1]\(extra)."
+            }
+            run.advise(desk.models,preview:"Every booking change is easy.",material:ReviewMaterial(work:{
+                var change = self.screen
+                change.action = phrase
+                let title = "Git birch-web @ abcdef12"
+                var sample = WorkEvidence.Snapshot([(title,change.observed)],investigate:{[("Screen data birch-web @ abcdef12","Sample seats")]})
+                sample.changes[title] = change
+                return sample
+            },turnID:UUID()))
+            for _ in 0..<100 where held == nil || run.spokenLine == nil { try await Task.sleep(for:.milliseconds(8)) }
+            XCTAssertEqual(run.spokenLine,widerFirst ? point : ask)
+            held?.resume(returning:"PASS")
+            try await settle(run)
+            XCTAssertTrue(run.recommendation.contains(phrase))
+            XCTAssertEqual(run.change?.screen,screen.screen)
+            XCTAssertEqual(run.requests.count,2)
+        }
+    }
+
     func testBothReviewOrdersRejectRewritingAQuotedOperation() async throws {
         for badPrimary in [false,true] {
             let desk = Desk(), run = desk.models.live
@@ -85,23 +118,41 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
-    func testShowChangeOpensAndClosesAtPanelWidth() async throws {
+    func testLiveSupportStaysOpenAsEvidenceArrivesAndResetsOnTheNextTurn() async throws {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView:MatchedChange(change:screen).frame(width:Workspace.panelWidth - 48))
+        var advice = TurnAdvice(line:"Could two guests pick the same seat?",reason:"The list can go stale.",
+                                evidence:[],limitation:nil,status:"")
+        var copied = ""
+        let support = { LiveSupport(advice:advice,copy:{ copied = $0 }) }
+        XCTAssertEqual(support().title,"Why this matters")
+        let first = UUID()
+        let host = NSHostingView(rootView:support().id(first).frame(width:Workspace.panelWidth - 48))
         let window = NSWindow(contentRect:NSRect(origin:.zero,size:host.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        func button(_ view: NSView) -> NSButton? {
-            if let button = view as? NSButton { return button }
-            return view.subviews.compactMap(button).first
+        func buttons(_ view: NSView) -> [NSButton] {
+            view.subviews.compactMap { $0 as? NSButton } + view.subviews.flatMap(buttons)
         }
         let collapsed = host.fittingSize
-        let toggle = try XCTUnwrap(button(host))
-        toggle.performClick(nil)
+        XCTAssertLessThan(collapsed.height,30)
+        try XCTUnwrap(buttons(host).first).performClick(nil)
         try await Task.sleep(for:.milliseconds(40))
-        XCTAssertGreaterThan(host.fittingSize.height,collapsed.height + 40)
+        let reasonOnly = host.fittingSize
+        XCTAssertGreaterThan(reasonOnly.height,collapsed.height)
+        let example = "One guest could pay for the last seat while another guest still sees it."
+        advice.investigation = LiveExample(line:example,reason:"The demo uses sample bookings [R2].",change:screen)
+        XCTAssertEqual(support().title,"Show example · Seat availability")
+        host.rootView = support().id(first).frame(width:Workspace.panelWidth - 48)
+        try await Task.sleep(for:.milliseconds(40))
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.fittingSize.height,reasonOnly.height + 80)
         XCTAssertEqual(host.fittingSize.width,collapsed.width)
-        toggle.performClick(nil)
+        let actions = buttons(host)
+        XCTAssertEqual(actions.count,2)
+        try XCTUnwrap(actions.min { $0.bounds.width < $1.bounds.width }).performClick(nil)
+        XCTAssertEqual(copied,example)
+        host.rootView = support().id(UUID()).frame(width:Workspace.panelWidth - 48)
         try await Task.sleep(for:.milliseconds(40))
         XCTAssertEqual(host.fittingSize.height,collapsed.height,accuracy:1)
     }
@@ -460,6 +511,34 @@ final class InvestigationFlowTests: XCTestCase {
         try await settle(run)
         XCTAssertNil(run.advice(for:id)?.investigation)
         XCTAssertNotEqual(run.turnID,id)
+    }
+
+    func testLocalSpeakerGetsTheSameGroundedChallengeAsOtherSpeakers() async throws {
+        for speaker in [Speaker.you,.typed,.others] {
+            let desk = Desk(), run = desk.models.live
+            desk.manual = true
+            desk.retaining = false
+            desk.models.liveEnabled = true
+            var prompts: [String] = []
+            run.perform = { _,_,_,prompt in
+                prompts.append(prompt)
+                return prompts.count == 1 ? "PASS" :
+                    "SAY: Let’s count people at the door so families don’t get counted as one.\nA single pass can admit a whole family, so a scan counts passes, not people."
+            }
+            desk.hear("One pass admits a whole family.",speaker:.others)
+            try await settle(run)
+            desk.hear("I think our scan count tells us exactly how many people came.",speaker:speaker)
+            try await settle(run)
+            XCTAssertEqual(prompts.count,2)
+            let prompt = try XCTUnwrap(prompts.last)
+            XCTAssertTrue(prompt.contains("One pass admits a whole family."))
+            XCTAssertTrue(prompt.contains("our scan count"))
+            XCTAssertTrue(prompt.contains("including the user"))
+            XCTAssertTrue(prompt.contains("no prior knowledge"))
+            XCTAssertEqual(run.spokenLine,"Let’s count people at the door so families don’t get counted as one.")
+            XCTAssertTrue(run.recommendation.contains("whole family"))
+            XCTAssertTrue(desk.records.isEmpty)
+        }
     }
 
     func testEarlierStatementVisibleWhileWaitingForAnUnrelatedDomainReview() async throws {

@@ -6,13 +6,16 @@ import CryptoKit
 
 final class WorkspaceMemoryTests: XCTestCase {
     @MainActor func testTypedPreparedExplanationStaysInsideLive() async throws {
+        _ = NSApplication.shared
         let desk = Desk(), run = desk.models.live
         desk.retaining = false
         desk.manual = true
         desk.models.liveEnabled = true
         let extra = "If two family members share a phone, one booking could replace the other when we match by phone alone."
+        var calls = 0
         run.perform = { _,_,_,_ in
-            "ASK: Can several people share the same number?\nThe rule assumes one number per person.\nWHY: " + extra
+            calls += 1
+            return "ASK: Can several people share the same number?\nThe rule assumes one number per person.\nWHY: " + extra
         }
         desk.hear("All we need is a phone number to match returning guests.")
         while run.busy { try await Task.sleep(for:.milliseconds(10)) }
@@ -20,10 +23,27 @@ final class WorkspaceMemoryTests: XCTestCase {
         let size = NSHostingView(rootView:Workspace(desk:desk)).fittingSize
         XCTAssertEqual(size.width,536,accuracy:1)
         XCTAssertLessThanOrEqual(size.height,740)
+        let turn = try XCTUnwrap(run.turnID)
+        let support = LiveSupport(advice:try XCTUnwrap(run.advice(for:turn)),copy:{ _ in })
+        XCTAssertEqual(support.title,"Show example")
+        let host = NSHostingView(rootView:support.frame(width:Workspace.panelWidth - 48))
+        let collapsed = host.fittingSize
+        let window = NSWindow(contentRect:NSRect(origin:.zero,size:collapsed),styleMask:.borderless,backing:.buffered,defer:false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func disclosure(_ view: NSView) -> NSButton? {
+            view as? NSButton ?? view.subviews.lazy.compactMap(disclosure).first
+        }
+        try XCTUnwrap(disclosure(host)).performClick(nil)
+        try await Task.sleep(for:.milliseconds(40))
+        XCTAssertGreaterThan(host.fittingSize.height,collapsed.height)
+        XCTAssertFalse(String(decoding:try JSONEncoder().encode(desk.current),as:UTF8.self).contains(extra))
         desk.hear("How so?")
         XCTAssertTrue(run.prepared)
         XCTAssertNil(run.example)
+        XCTAssertNil(run.history[turn]?.example)
         XCTAssertEqual(run.spokenLine,extra)
+        XCTAssertEqual(calls,1)
         XCTAssertTrue(desk.records.isEmpty)
         desk.clearSources()
         XCTAssertTrue(run.history.isEmpty)
