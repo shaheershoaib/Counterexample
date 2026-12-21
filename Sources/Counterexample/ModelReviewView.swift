@@ -76,6 +76,11 @@ final class ReviewSettings: ObservableObject {
         return provider == .codex && model.isEmpty ? "gpt-6.2-sol" : model
     }
 
+    var codexPreparation: (model: String, parallel: Bool)? {
+        guard liveEnabled, canAdvise, provider == .codex, !containsKey(in:"") else { return nil }
+        return (modelLabel,search == .automatic)
+    }
+
     var previewsCheck: Bool { provider != .apple && search == .preview }
 
     var checkAction: String {
@@ -195,7 +200,9 @@ final class ReviewRun: ObservableObject {
     var perform: (ModelReview.Provider,String,String,String) async throws -> String
 
     private let codex: LiveCodex?
-    func prepareCodex(parallel: Bool) { codex?.prepare(parallel:parallel) }
+    func prepareCodex(parallel: Bool, model: String = "") {
+        codex?.prepare(parallel:parallel,model:model)
+    }
 
     init(coaching: Bool = false) {
         let session = coaching ? LiveCodex() : nil

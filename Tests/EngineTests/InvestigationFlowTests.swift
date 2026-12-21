@@ -1501,11 +1501,13 @@ final class InvestigationFlowTests: XCTestCase {
         for _ in 0..<100 where release == nil { try await Task.sleep(for:.milliseconds(10)) }
         XCTAssertNotNil(release)
         XCTAssertEqual(run.earlyEvidence,"[R2] API birch @ abc1234 · Header mentions mock API data. Runtime unverified.")
+        XCTAssertNil(run.firstLineMS)
         XCTAssertTrue(desk.wording.isEmpty)
         desk.models.liveEnabled = false
         release?.resume()
         await Task.yield()
         XCTAssertTrue(desk.wording.isEmpty)
+        XCTAssertNil(run.firstLineMS)
         XCTAssertNil(run.earlyEvidence)
         XCTAssertTrue(run.sources.isEmpty)
     }
@@ -2005,6 +2007,112 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(desk.wording.isEmpty)
         XCTAssertFalse(desk.wording.contains("prototype shows a field can be hidden"))
         XCTAssertTrue(desk.records.isEmpty)
+    }
+
+    private let setupClaim = "We set up the last event in an afternoon, so we can promise that for every event."
+    private let setupEvidence = [("Event log","Last time the team moved a single table in an otherwise furnished room. No duration recorded.")]
+
+    // Test-only anchors for these fixtures. A good explanation cannot rescue a vague opening.
+    private func setupGrade(_ run: ReviewRun) -> String {
+        guard run.recommendation.contains("[R1]") else { return "uncited" }
+        let line = run.spokenLine?.lowercased() ?? ""
+        if line.contains("permit") || line.contains("will take longer") { return "unsupported" }
+        // Distinguish the recorded action from a concrete contrast based on the room's prior state.
+        let furnished = line.contains("furnished") || line.contains("already had furniture")
+        let contrast = ["seating","chairs","empty room","bring furniture"].contains(where:line.contains)
+        guard line.contains(#/\btables?\b/#) || (furnished && contrast) else { return "vague" }
+        return ["room","venue","setup","set up","furnish","event","space","hall","starting from scratch"]
+            .contains(where:line.contains) ? "specific" : "missing comparison"
+    }
+
+    func testSpecificOpeningCannotBorrowItsExampleOrClock() async throws {
+        for speaker in [Speaker.typed,.you,.others] {
+            let desk = desk(), run = desk.models.live
+            desk.inspectWork = { [setupEvidence] _,_,_,_ in setupEvidence }
+            desk.manual = true
+            desk.models.liveEnabled = true
+            for (line,grade) in [
+                ("We can promise an afternoon if we can fit everything in.","vague"),
+                ("Moving a table in that room requires a permit.","unsupported"),
+                ("The last room was furnished, so be careful.","vague"),
+                ("We can promise every event an afternoon if seating works out.","vague"),
+                ("The last room was furnished, but this crew might need to arrange seating.","specific"),
+                ("Moving one table tells us little about furnishing an empty room.","specific")
+            ] {
+                run.perform = { _,_,_,_ in
+                    XCTAssertNil(run.firstLineMS)
+                    XCTAssertNotNil(run.earlyEvidence)
+                    return "SAY: \(line)\nThe last job was a single table move [R1]."
+                }
+                desk.hear(setupClaim,speaker:speaker)
+                try await settle(run)
+                XCTAssertEqual(run.spokenLine,line)
+                XCTAssertNotNil(run.firstLineMS)
+                XCTAssertEqual(setupGrade(run),grade)
+                XCTAssertEqual(run.requests.count,1)
+            }
+        }
+    }
+
+    func testSignedInSpokenLatencyWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_SYNTHETIC_CUE"] == "latency", env["CI"] == nil else { return }
+        var times: [Int] = []
+        func submit(_ desk: Desk, _ name: String, _ claim: String, speaker: Speaker = .typed,
+                    grade: (ReviewRun) -> String) async throws {
+            let run = desk.models.live, start = ContinuousClock.now
+            desk.hear(claim,speaker:speaker)
+            while run.busy && start.duration(to:.now) < .seconds(35) {
+                try await Task.sleep(for:.milliseconds(5))
+            }
+            let elapsed = Int(start.duration(to:.now) / .milliseconds(1))
+            XCTAssertFalse(run.busy)
+            XCTAssertEqual(run.requests.count,1)
+            XCTAssertEqual(run.turnID,desk.meeting.turns.last?.id)
+            XCTAssertTrue(desk.records.isEmpty)
+            let verdict: String
+            if !run.error.isEmpty { verdict = "failed" }
+            else if run.quiet { verdict = "quiet" }
+            else if run.firstLineMS == nil || run.spokenLine == nil { verdict = "withheld" }
+            else { verdict = grade(run) }
+            let speed = verdict != "specific" ? "excluded" : elapsed < 1000 ? "under 1s" : "late"
+            print(name,desk.models.modelLabel,verdict,speed,"elapsed_ms",elapsed,"review_ms",run.firstLineMS ?? -1,
+                  run.spokenLine ?? "-",run.recommendation)
+            XCTAssertEqual(verdict,name == "settled" ? "quiet" : "specific")
+            if verdict == "specific" { times.append(elapsed) }
+        }
+        for warm in [false,true] {
+            let desk = desk()
+            desk.manual = true
+            desk.models.liveEnabled = true
+            defer { desk.models.endMeeting() }
+            desk.inspectWork = { [setupEvidence] _,_,_,_ in setupEvidence }
+            if warm {
+                desk.models.live.prepareCodex(parallel:false)
+                try await Task.sleep(for:.seconds(2))
+            }
+            try await submit(desk,warm ? "prepared" : "cold",setupClaim,grade:setupGrade)
+        }
+        let desk = Desk()
+        desk.manual = true
+        desk.retaining = false
+        desk.hear("One family pass admits the entire household.",speaker:.others)
+        desk.models.liveEnabled = true
+        defer { desk.models.endMeeting() }
+        desk.models.live.prepareCodex(parallel:false)
+        try await Task.sleep(for:.seconds(2))
+        try await submit(desk,"first person","I think the scan count tells us exactly how many people attended.",speaker:.you) { run in
+            let line = run.spokenLine?.lowercased() ?? ""
+            return ["pass","famil","household","group"].contains(where:line.contains) &&
+                ["headcount","people","attend","person","guest","visitor","admit"].contains(where:line.contains) ? "specific" : "vague"
+        }
+        try await submit(desk,"settled","We already counted every person at the door. The report uses that headcount, and scans are only for passes.") { _ in "repeated" }
+        print("Specific and under 1000 ms",times.filter { $0 < 1000 }.count,"of 3 expected interventions")
+        if let last = times.indices.last {
+            times.sort()
+            // With at most three samples the nearest-rank p95 is the maximum.
+            print("Specific lines",times.count,"median_ms",(times[last/2]+times[(last+1)/2])/2,"p95_ms",times[last])
+        }
     }
 
     func testSignedInSyntheticCueWhenRequested() async throws {

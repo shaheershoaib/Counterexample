@@ -6,6 +6,36 @@ import Security
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testOnlyAuthorizedCodexLiveCanPrepareTheSelectedModel() {
+        let settings = ReviewSettings()
+        XCTAssertNil(settings.codexPreparation)
+        settings.liveEnabled = true
+        XCTAssertEqual(settings.codexPreparation?.model,"gpt-6.2-sol")
+        XCTAssertEqual(settings.codexPreparation?.parallel,true)
+        settings.search = .off
+        XCTAssertNil(settings.codexPreparation)
+        settings.model = "fictional-model"
+        settings.liveEnabled = true
+        XCTAssertEqual(settings.codexPreparation?.model,"fictional-model")
+        XCTAssertEqual(settings.codexPreparation?.parallel,false)
+        settings.search = .preview
+        settings.liveEnabled = true
+        XCTAssertNil(settings.codexPreparation)
+        settings.search = .automatic
+        settings.provider = .openAI
+        settings.key = "fictional-model"
+        settings.liveEnabled = true
+        XCTAssertNil(settings.codexPreparation)
+        settings.provider = .codex
+        settings.liveEnabled = true
+        XCTAssertNil(settings.codexPreparation,"Never pass a pasted API key during preparation")
+        settings.model = ""
+        settings.liveEnabled = true
+        XCTAssertEqual(settings.codexPreparation?.model,"gpt-6.2-sol")
+        settings.endMeeting()
+        XCTAssertNil(settings.codexPreparation)
+    }
+
     @MainActor func testQueuedSnapshotCannotRestoreADeletionOrReverseAnEdit() throws {
         for operation in ["delete","rename","assign","move"] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -10,6 +10,196 @@ final class CodexReviewTests: XCTestCase {
     private let answer = #"{"type":"item.completed","item":{"type":"agent_message","text":"The prototype shows the screen only."}}"#
     private let end = "\n" + #"{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":8}}"#
 
+    @MainActor private final class Stub: LiveCodex.Transport {
+        var starts: [String] = []
+        var turns: [String] = []
+        var subscribed = false
+        var hold = false
+        var reusable = true
+        var failed = false
+        var holdStart = false
+        var cancelledStart = false
+        var isRunning = true
+
+        func start(_ model: String) async throws -> String {
+            XCTAssertFalse(subscribed)
+            subscribed = true
+            starts.append(model)
+            if holdStart {
+                do { try await Task.sleep(for:.seconds(5)) }
+                catch { cancelledStart = true; throw error }
+            }
+            return String(starts.count)
+        }
+
+        func turn(_ thread: String, _ prompt: String, sent: ContinuousClock.Instant,
+                  setupMS: Int) async throws -> (String,LiveCodex.Timing) {
+            XCTAssertTrue(subscribed)
+            turns.append(thread + ":" + prompt)
+            if hold { try await Task.sleep(for:.seconds(5)) }
+            if failed { throw CodexReview.Failure.unavailable }
+            subscribed = false
+            return ("PASS",LiveCodex.Timing(reusable:reusable))
+        }
+    }
+
+    @MainActor func testLivePreparesOnlyEmptyThreadsAndReusesAfterUnsubscribe() async throws {
+        let session = LiveCodex(), first = Stub(), second = Stub()
+        var pool = [first,second]
+        session.open = { pool.removeFirst() }
+        session.prepare(parallel:true,model:"a")
+        for _ in 0..<100 where first.starts.isEmpty || second.starts.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        XCTAssertEqual(first.starts,["a"])
+        XCTAssertEqual(second.starts,["a"])
+        XCTAssertTrue(first.turns.isEmpty && second.turns.isEmpty)
+        _ = try await session.review("one",model:"a")
+        _ = try await session.review("two",model:"a")
+        _ = try await session.review("three",model:"a")
+        XCTAssertEqual(Set([first.turns,second.turns]),Set([["1:one","2:three"],["1:two"]]))
+        session.close()
+    }
+
+    @MainActor func testLivePreparationIsBoundToModelAndScope() async throws {
+        let session = LiveCodex(), old = Stub(), next = Stub()
+        var pool = [old,next]
+        session.open = { pool.removeFirst() }
+        session.prepare(parallel:true,model:"--invalid")
+        await Task.yield()
+        XCTAssertEqual(pool.count,2)
+        session.prepare(parallel:false,model:"a")
+        for _ in 0..<100 where old.starts.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        next.hold = true
+        let pending = Task { try await session.review("one",model:"b") }
+        for _ in 0..<100 where next.turns.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        session.close()
+        do {
+            _ = try await pending.value
+            XCTFail("Closed meeting returned an answer")
+        } catch is CancellationError {}
+        XCTAssertEqual(old.turns,[])
+        XCTAssertEqual(next.starts,["b"])
+        XCTAssertEqual(next.turns,["1:one"])
+    }
+
+    @MainActor func testLivePreparationCancelsOnModelChangeAndNeverRetriesASentTurn() async throws {
+        let session = LiveCodex(), old = Stub(), unclosed = Stub(), failed = Stub(), replacement = Stub()
+        old.holdStart = true
+        unclosed.reusable = false
+        failed.failed = true
+        var pool = [old,unclosed,failed,replacement]
+        session.open = { pool.removeFirst() }
+        session.prepare(parallel:false,model:"old")
+        for _ in 0..<100 where old.starts.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        session.prepare(parallel:false)
+        _ = try await session.review("one",model:"")
+        for _ in 0..<50 where failed.starts.isEmpty { try await Task.sleep(for:.milliseconds(3)) }
+        XCTAssertEqual(failed.starts,["gpt-6.2-sol"])
+        XCTAssertTrue(failed.turns.isEmpty)
+        do {
+            _ = try await session.review("two",model:"")
+            XCTFail("A failed turn was returned")
+        } catch { XCTAssertEqual(error as? CodexReview.Failure,.unavailable) }
+        XCTAssertTrue(old.cancelledStart)
+        XCTAssertTrue(old.turns.isEmpty)
+        XCTAssertEqual(unclosed.starts,["gpt-6.2-sol"])
+        XCTAssertEqual(unclosed.turns,["1:one"])
+        XCTAssertEqual(failed.turns,["1:two"])
+        for _ in 0..<50 where replacement.starts.isEmpty { try await Task.sleep(for:.milliseconds(3)) }
+        XCTAssertEqual(replacement.starts,["gpt-6.2-sol"])
+        XCTAssertTrue(replacement.turns.isEmpty)
+        session.close()
+    }
+
+    @MainActor func testLiveCancellationRefillsEmptyThreadWithoutReplayingContent() async throws {
+        let session = LiveCodex(), first = Stub(), spare = Stub()
+        first.hold = true
+        var pool = [first,spare]
+        session.open = { pool.removeFirst() }
+        session.prepare(parallel:false,model:"sample")
+        let pending = Task { try await session.review("one",model:"sample") }
+        for _ in 0..<100 where first.turns.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        pending.cancel()
+        do {
+            _ = try await pending.value
+            XCTFail("Cancelled turn returned a result")
+        } catch is CancellationError {}
+        for _ in 0..<50 where spare.starts.isEmpty { try await Task.sleep(for:.milliseconds(3)) }
+        XCTAssertEqual(first.turns,["1:one"])
+        XCTAssertEqual(spare.starts,["sample"])
+        XCTAssertTrue(spare.turns.isEmpty)
+        session.close()
+    }
+
+    @MainActor func testLiveSkipsAnExitedProcessBeforeSending() async throws {
+        let session = LiveCodex(), expired = Stub(), replacement = Stub()
+        var pool = [expired,replacement]
+        session.open = { pool.removeFirst() }
+        session.prepare(parallel:false,model:"demo")
+        for _ in 0..<100 where expired.starts.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        expired.isRunning = false
+        _ = try await session.review("one",model:"demo")
+        XCTAssertTrue(expired.turns.isEmpty)
+        XCTAssertEqual(replacement.starts.first,"demo")
+        XCTAssertEqual(replacement.turns,["1:one"])
+        session.close()
+    }
+
+    @MainActor func testParallelRefillLeavesBusySlotAloneAndDoesNotRetryFailedWarmup() async throws {
+        let session = LiveCodex(), first = Stub(), second = Stub()
+        first.hold = true
+        second.hold = true
+        var opens = 0
+        session.open = {
+            opens += 1
+            guard opens <= 2 else { throw CodexReview.Failure.unavailable }
+            return opens == 1 ? first : second
+        }
+        session.prepare(parallel:true)
+        let a = Task { try await session.review("one",model:"") }
+        let b = Task { try await session.review("two",model:"") }
+        for _ in 0..<100 where first.turns.isEmpty || second.turns.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        a.cancel()
+        _ = try? await a.value
+        for _ in 0..<100 where opens < 3 { try await Task.sleep(for:.milliseconds(5)) }
+        await Task.yield()
+        XCTAssertEqual(opens,3)
+        session.close()
+        _ = try? await b.value
+        await Task.yield()
+        XCTAssertEqual(opens,3)
+    }
+
+    @MainActor func testLiveRejectsKeyShapedModelsBeforeOpeningATransport() async throws {
+        let session = LiveCodex(), stub = Stub()
+        var attempts = 0
+        session.open = { attempts += 1; return stub }
+        let fakeKey = "sk-" + String(repeating:"fictional",count:4)
+        session.prepare(parallel:false,model:fakeKey)
+        do {
+            _ = try await session.review("synthetic",model:fakeKey)
+            XCTFail("Accepted a key-shaped model")
+        } catch { XCTAssertEqual(error as? CodexReview.Failure,.settings) }
+        XCTAssertEqual(attempts,0)
+        session.close()
+    }
+
+    @MainActor func testLiveNeverLeasesMoreThanThePreparedSlots() async throws {
+        let session = LiveCodex(), first = Stub(), spare = Stub()
+        first.hold = true
+        var pool = [first,spare]
+        session.open = { pool.removeFirst() }
+        session.prepare(parallel:false)
+        let pending = Task { try await session.review("one",model:"") }
+        for _ in 0..<100 where first.turns.isEmpty { try await Task.sleep(for:.milliseconds(5)) }
+        do {
+            _ = try await session.review("two",model:"")
+            XCTFail("An excess turn started")
+        } catch { XCTAssertEqual(error as? CodexReview.Failure,.unavailable) }
+        session.close()
+        _ = try? await pending.value
+        XCTAssertTrue(spare.starts.isEmpty)
+    }
+
     func testLiveProcessHasNoToolsOrUserSettings() throws {
         let task = try CodexReview.command(model:"fictional",directory:FileManager.default.temporaryDirectory,server:true)
         let args = try XCTUnwrap(task.arguments)
@@ -27,9 +217,12 @@ final class CodexReviewTests: XCTestCase {
     func testLiveRequiresPrivateFreshThreadAndRequestedModel() throws {
         let fresh: [String:Any] = ["id":"test","ephemeral":true,"preview":"","turns":[],"path":NSNull(),"forkedFromId":NSNull()]
         let metadata: [String:Any] = ["thread":fresh,
-            "model":"sample","modelProvider":"openai","approvalPolicy":"never","isolatedDynamicTools":true,
+            "model":"sample","modelProvider":"openai","serviceTier":"default","approvalPolicy":"never","isolatedDynamicTools":true,
             "instructionSources":[String](),"sandbox":["type":"readOnly","networkAccess":false] as [String:Any]]
         XCTAssertEqual(try LiveCodex.thread(metadata,model:"sample"),"test")
+        var priority = metadata
+        priority["serviceTier"] = "priority"
+        XCTAssertThrowsError(try LiveCodex.thread(priority,model:"sample"))
         for (field,value) in [("preview","old content" as Any),("turns",["stale"]),("path","saved"),
                               ("forkedFromId","another"),("ephemeral",false)] {
             var unsafe = metadata, thread = fresh
@@ -72,6 +265,32 @@ final class CodexReviewTests: XCTestCase {
         XCTAssertThrowsError(try reply.receive("item/completed",item(answer)))
         XCTAssertThrowsError(try reply.receive("turn/completed",["threadId":"scope","turn":["id":"current","status":"interrupted"]]))
         XCTAssertEqual(try reply.receive("turn/completed",done),"PASS")
+    }
+
+    func testLiveTimingsSeparatePartialOutputFromCompletedTurnAndCleanup() throws {
+        var reply = LiveCodex.Reply(thread:"test",turn:"current")
+        var fragment: [String:Any] = ["threadId":"test","turnId":"old","delta":"draft"]
+        XCTAssertNil(try reply.receive("item/agentMessage/delta",fragment,elapsedMS:10))
+        XCTAssertEqual(reply.timing.firstDeltaMS,-1)
+        fragment["turnId"] = "current"
+        XCTAssertNil(try reply.receive("item/agentMessage/delta",fragment,elapsedMS:200))
+        XCTAssertNil(try reply.receive("item/agentMessage/delta",fragment,elapsedMS:210))
+        XCTAssertEqual(reply.timing.firstDeltaMS,200)
+        XCTAssertNil(reply.text)
+        let item: [String:Any] = ["threadId":"test","turnId":"current",
+                                 "item":["type":"agentMessage","phase":"final_answer","text":"PASS"]]
+        XCTAssertNil(try reply.receive("item/completed",item,elapsedMS:950))
+        XCTAssertEqual(reply.timing.itemMS,950)
+        XCTAssertEqual(reply.timing.turnMS,-1)
+        let done: [String:Any] = ["threadId":"test","turn":["id":"current","status":"completed"]]
+        XCTAssertEqual(try reply.receive("turn/completed",done,elapsedMS:1120),"PASS")
+        XCTAssertEqual(reply.timing.turnMS,1120)
+        for status in [nil,"notLoaded","notSubscribed","unsubscribed"] as [String?] {
+            var sample = reply.timing
+            sample.finish(unsubscribe:status,elapsedMS:1155)
+            XCTAssertEqual(sample.cleanupMS,35)
+            XCTAssertEqual(sample.reusable,status == "unsubscribed")
+        }
     }
 
     func testInvocationUsesIsolatedStdinAndNoCredentialEnvironment() throws {

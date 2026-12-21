@@ -92,8 +92,8 @@ final class Desk: ObservableObject {
         workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
         models.onEnable = { [weak self] in
             guard let self else { return }
-            if self.defaults === UserDefaults.standard, self.models.provider == .codex, self.advising {
-                self.models.live.prepareCodex(parallel:self.models.search == .automatic)
+            if self.defaults === UserDefaults.standard, self.advising, let plan = self.models.codexPreparation {
+                self.models.live.prepareCodex(parallel:plan.parallel,model:plan.model)
             }
             self.prepareFolder()
         }

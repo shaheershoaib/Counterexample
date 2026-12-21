@@ -10,6 +10,8 @@ final class ModelReviewTests: XCTestCase {
                 evidence:["[D1] The room was already set up."],structured:structured)
             for prompt in [first,next] {
                 XCTAssertTrue(prompt.contains("deciding difference in the opening line"))
+                XCTAssertTrue(prompt.contains("name what was already there"))
+                XCTAssertTrue(prompt.contains("specific task someone might still have to do"))
                 XCTAssertTrue(prompt.contains("moved one table"))
                 XCTAssertTrue(prompt.contains("Only copy brackets from supplied citation labels"))
                 XCTAssertTrue(prompt.contains("Action phrase verbatim in the reason"))
@@ -17,6 +19,9 @@ final class ModelReviewTests: XCTestCase {
             }
             XCTAssertTrue(next.contains("[D1] The room was already set up."))
             XCTAssertEqual(first.contains("WHY:"),!structured)
+            XCTAssertFalse(first.contains("ASK:"),"Ask for one prefix so the provider cannot combine formats")
+            XCTAssertTrue(first.contains("end with the question"))
+            XCTAssertFalse(next.contains("end with the question"))
         }
     }
 
@@ -53,6 +58,8 @@ final class ModelReviewTests: XCTestCase {
             XCTAssertEqual(primary.contains("REASON:"),!onDevice)
             XCTAssertFalse(primary.contains("Cite both"))
             XCTAssertFalse(extra.contains("directly observed change"))
+            XCTAssertTrue(primary.contains("ask exactly that"))
+            XCTAssertFalse(extra.contains("ask exactly that"))
             XCTAssertTrue(extra.contains("Start with the new action"))
             XCTAssertTrue(extra.contains("ceiling permit"))
             XCTAssertTrue(extra.contains("one fact only the new source supplies"))
