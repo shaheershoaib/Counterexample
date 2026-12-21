@@ -2,6 +2,24 @@ import XCTest
 @testable import Engine
 
 final class ModelReviewTests: XCTestCase {
+    func testLiveKeepsAnInferredMatchConditionalInBothReviews() {
+        for onDevice in [false,true] {
+            let primary = ModelReview.preview(claim:"The last exhibition took minutes to set up. Every venue should be easy.",
+                evidence:["The team moved a sign in the gallery."],live:true,structured:onDevice)
+            let extra = ModelReview.examplePrompt(context:primary,evidence:["[D1] The hall requires a ceiling permit."],structured:onDevice)
+            for prompt in [primary,extra] {
+                XCTAssertTrue(prompt.contains("possible match"))
+                XCTAssertTrue(prompt.contains("conditional"))
+                XCTAssertTrue(prompt.contains("moved a sign"))
+            }
+            XCTAssertTrue(primary.contains("directly observed change"))
+            XCTAssertTrue(primary.contains("hypothetical"))
+            XCTAssertFalse(primary.contains("Cite both"))
+            XCTAssertFalse(extra.contains("directly observed change"))
+            XCTAssertTrue(extra.contains("Start with the new action"))
+        }
+    }
+
     func testLiveReasoningUsesSameDecisionCriteriaAcrossTopics() {
         let prompts = ["We should replace our host.", "We can ship every UI update immediately.", "Our last venue sold out, so this one will too."]
             .map { ModelReview.preview(claim:$0,evidence:[],live:true).components(separatedBy:"\nClaim\n").first }
