@@ -197,6 +197,9 @@ final class ReviewRun: ObservableObject {
         }
         return passages.first ?? sources.first
     }
+    var searchDocuments: @Sendable (String,[(String,String)],Set<String>) async throws -> String = {
+        try await ReviewSearch.find($0,in:$1,subject:$2)
+    }
     var perform: (ModelReview.Provider,String,String,String) async throws -> String
 
     private let codex: LiveCodex?
@@ -362,7 +365,7 @@ final class ReviewRun: ObservableObject {
             let label = "[R\(count + 1)]"
             let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
             let guidance = """
-            For estimates say what we already had. Only mention a prototype or plan if identified. In the opening name the new or changed endpoint and its job if documented. For readiness use the action's outcome. For the example prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
+            For estimates start with what the earlier version already supplied. Name the prototype if verified. In the opening name the new or changed endpoint and its job if documented. Explain why that affects the estimate. For readiness use the action's outcome. For the example prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
             """
             return (record,guidance,change)
         }
@@ -387,15 +390,19 @@ final class ReviewRun: ObservableObject {
         }
     }
 
+    private static func records(_ facts: [(String,String)], prefix: String, after count: Int) -> [String] {
+        facts.prefix(3).enumerated().map { i,fact in
+            "[\(prefix)\(count+i+1)] \(fact.0) · \(fact.1)"
+        }
+    }
+
     private func reviewExample(_ facts: [(String,String)], context: String, after count: Int, git: Bool, passageCount: Int,
                                changes: Changes,
                                settings: ReviewSettings, provider: ModelReview.Provider, model: String,
                                key: String) async throws -> LiveExample? {
         let prefix = git ? "R" : "D"
         let screen = git ? changes.screenEvidence(facts,after:count) : nil
-        let evidence = screen.map { [$0.record] } ?? facts.prefix(3).enumerated().map { i,fact in
-            "[\(prefix)\(count+i+1)] \(fact.0) · \(fact.1)"
-        }
+        let evidence = screen.map { [$0.record] } ?? Self.records(facts,prefix:prefix,after:count)
         let labels = Set(evidence.indices.map { "[\(prefix)\(count+$0+1)]" })
         let prompt = (screen.map { $0.guidance + "\n" } ?? "") +
             ModelReview.examplePrompt(context:context,evidence:evidence,structured:provider == .apple)
@@ -505,12 +512,30 @@ final class ReviewRun: ObservableObject {
                         preview += "\nNo attributable repository evidence. Reason from the claim without guessing what was built.\(live ? " Do not cite Git." : "")"
                     }
                 }
-                // Give a directly linked screen read a head start. On timeout the same
-                // search continues as the optional example, without repeating the lookup.
+                let git = investigate != nil
+                if live, mode == .automatic, !git, sources.isEmpty, !material.passages.isEmpty,
+                   !material.documents.isEmpty, let subject = material.subject, subject.count >= 2 {
+                    let query = subject.filter { $0.count >= 4 }.sorted().prefix(5).joined(separator:" ")
+                    let documents = material.documents, seen = material.passages, search = searchDocuments
+                    if !query.isEmpty {
+                        investigate = {
+                            guard let hits = try? await search(query,documents,subject) else { return [] }
+                            return hits.split(separator:"\n").compactMap { line -> (String,String)? in
+                                guard line.hasPrefix("["), let end = line.firstIndex(of:"]") else { return nil }
+                                let content = line[line.index(after:end)...].trimmingCharacters(in:.whitespaces)
+                                guard !content.isEmpty, !seen.contains(where:{ $0.contains(String(content.prefix(120))) }),
+                                      Coach.liveSubject(content,projects:[]).intersection(subject).count >= 2 else { return nil }
+                                return (String(line[line.index(after:line.startIndex)..<end]),content)
+                            }
+                        }
+                    }
+                }
+                // Wait once for fast evidence. If it arrives late the same task feeds the example.
                 var trace: Task<[(String,String)],Never>?
                 var includedTrace = false
+                var documentLabels = Set<String>()
                 defer { trace?.cancel() }
-                if let lookup = investigate, !changes.byScreenSource.isEmpty, material.currentSources() {
+                if let lookup = investigate, (!git || !changes.byScreenSource.isEmpty), material.currentSources() {
                     let (stream,result) = AsyncStream<[(String,String)]>.makeStream()
                     let pending = Task {
                         let facts = await lookup()
@@ -521,14 +546,26 @@ final class ReviewRun: ObservableObject {
                     trace = pending
                     investigate = { await pending.value }
                     let timeout = Task {
-                        try await Task.sleep(for:.milliseconds(240))
+                        try await Task.sleep(for:.milliseconds(git ? 240 : 35))
                         result.finish()
                     }
                     var iterator = stream.makeAsyncIterator()
                     let facts = await iterator.next()
                     timeout.cancel()
                     try check()
-                    if let facts, material.currentSources(),
+                    if !git, let facts, !facts.isEmpty, material.currentSources() {
+                        let lines = Self.records(facts,prefix:"D",after:0)
+                        let detail = "\n\nAdditional untrusted documents. If intervening cite at least one D label in the reason. Lead with the exception if it settles the question.\n" + lines.joined(separator:"\n")
+                        if preview.count + detail.count <= 8000, ModelReview.shareable(detail), !settings.containsKey(in:detail) {
+                            if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }
+                            preview += detail
+                            documentLabels = Set(lines.indices.map { "[D\($0+1)]" })
+                            passages += lines
+                            additionalSource = lines.first
+                            includedTrace = true
+                            investigate = nil
+                        }
+                    } else if git, let facts, material.currentSources(),
                        let (record,guidance,change) = changes.screenEvidence(facts,after:sources.count) {
                         let label = "[R\(sources.count + 1)]"
                         if ModelReview.shareable(record), !settings.containsKey(in:record),
@@ -547,24 +584,6 @@ final class ReviewRun: ObservableObject {
                         .info("live context ms=\(Int(-started.timeIntervalSinceNow * 1000)) records=\(self.evidence.count)")
                 }
                 let primaryCount = sources.count
-                let git = investigate != nil
-                if live, mode == .automatic, !git, sources.isEmpty, !material.passages.isEmpty,
-                   !material.documents.isEmpty, let subject = material.subject, subject.count >= 2 {
-                    let query = subject.filter { $0.count >= 4 }.sorted().prefix(5).joined(separator:" ")
-                    let documents = material.documents, seen = material.passages
-                    if !query.isEmpty {
-                        investigate = {
-                            guard let hits = try? await ReviewSearch.find(query,in:documents,subject:subject) else { return [] }
-                            return hits.split(separator:"\n").compactMap { line -> (String,String)? in
-                                guard line.hasPrefix("["), let end = line.firstIndex(of:"]") else { return nil }
-                                let content = line[line.index(after:end)...].trimmingCharacters(in:.whitespaces)
-                                guard !content.isEmpty, !seen.contains(where:{ $0.contains(String(content.prefix(120))) }),
-                                      Coach.liveSubject(content,projects:[]).intersection(subject).count >= 2 else { return nil }
-                                return (String(line[line.index(after:line.startIndex)..<end]),content)
-                            }
-                        }
-                    }
-                }
                 if let investigate {
                     // Reserve the one additional search for the wider change. No nested LOOKUP.
                     if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }
@@ -650,7 +669,7 @@ final class ReviewRun: ObservableObject {
                     guard !settings.containsKey(in:result) else { throw ModelReview.Failure.sensitive }
                     let work = Set((0..<primaryCount).map { "[R\($0 + 1)]" })
                     if live {
-                        let advice = try ModelReview.liveAssessment(result,citations:citations,work:work)
+                        let advice = try ModelReview.liveAssessment(result,citations:citations,work:work.union(documentLabels))
                         try changes.validate(advice.line,reason:advice.answer)
                         let repeated = advice.line.map { Self.repeated($0,in:material) } ?? false
                         line = repeated ? nil : advice.line

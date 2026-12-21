@@ -66,6 +66,48 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testStructuredVideoWinsOverCalendarInviteAndLocation() throws {
+        let invite = "https://www.google.com/calendar/event?eid=example"
+        let meet = "https://meet.google.com/abc-defg-hij"
+        let zoom = "https://us02web.zoom.us/j/123456789?pwd=synthetic"
+        for (data,points,type) in [("conferenceData","entryPoints","entryPointType"),
+                                   ("conference_data","entry_points","entry_point_type")] {
+            var row: [String:Any] = event
+            row["url"] = invite
+            row["location"] = zoom
+            row[data] = [points:[[type:"phone","uri":zoom],[type:"video","uri":meet]]]
+            let call = try XCTUnwrap(ConnectedSources.events([row]).first)
+            XCTAssertEqual(call.actionURL?.absoluteString,meet)
+            XCTAssertEqual(call.inviteURL?.absoluteString,invite)
+            XCTAssertFalse(MeetingContext.agenda(call).contains("synthetic"))
+            row["hangoutLink"] = zoom
+            XCTAssertEqual(ConnectedSources.events([row]).first?.joinURL?.absoluteString,zoom)
+            row["visibility"] = "private"
+            XCTAssertTrue(ConnectedSources.events([row]).isEmpty)
+        }
+    }
+
+    func testUnwrapsOnlyOneValidatedGoogleCallDestination() throws {
+        let base = "https://www.google.com/url?"
+        let zoom = "https%3A%2F%2Fzoom.us%2Fj%2F123456789%3Fpwd%3Dsynthetic"
+        let invite = "https://www.google.com/calendar/event?eid=example"
+        func link(_ text: String) throws -> Appointment {
+            let row = event.merging(["url":invite,"description":"Join <\(text)>"]) { $1 }
+            return try XCTUnwrap(ConnectedSources.events([row]).first)
+        }
+        for query in ["q=\(zoom)&amp;sa=D","url=\(zoom)"] {
+            let call = try link(base + query)
+            XCTAssertEqual(call.actionURL?.absoluteString,"https://zoom.us/j/123456789?pwd=synthetic")
+            XCTAssertFalse(call.notes.contains("synthetic"))
+        }
+        for wrapper in ["https://www.google.com.invalid/url?q=" + zoom,"https://user@www.google.com/url?q=" + zoom,
+                        base + "q=" + zoom + "&url=" + zoom,base + "q=" + zoom + "&q=" + zoom,
+                        base + "q=https://www.google.com/url?q=" + zoom,base + "q=https://meet.google.com.invalid/abc-defg-hij",
+                        base + "q=http://zoom.us/j/123456789",base + "url=" + zoom + "&next=example"] {
+            XCTAssertEqual(try link(wrapper).actionURL?.absoluteString,invite)
+        }
+    }
+
     func testGoogleCalendarInviteIsSeparateFromJoinAndContext() throws {
         let invite = "https://www.google.com/calendar/event?eid=syntheticCalendarToken_1&ctz=America/Chicago"
         let row = event.merging(["url":invite,"description":"Agenda " + invite]) { $1 }
@@ -105,6 +147,53 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(ConnectedSources.events([text]).first).actionURL)
         let hidden = event.merging(["url":valid,"visibility":"private"]) { $1 }
         XCTAssertTrue(ConnectedSources.events([hidden]).isEmpty)
+    }
+
+    func testLocalVideoRequiresAnUnambiguousMatchingCalendarOccurrence() throws {
+        let invite = "https://www.google.com/calendar/event?eid=synthetic"
+        let uid = "example@calendar.invalid", meet = "https://meet.google.com/abc-defg-hij"
+        func row(_ fields: [String:String]) throws -> Appointment {
+            try XCTUnwrap(ConnectedSources.events([event.merging(fields) { $1 }]).first)
+        }
+        let remote = try row(["i_cal_uid":uid,"url":invite,"description":"Original agenda"])
+        let local = try row(["i_cal_uid":uid,"hangout_link":meet,"description":"Private notes"])
+        let unmatched = try row(["i_cal_uid":"other","hangout_link":meet])
+        let next = try row(["i_cal_uid":uid,"hangout_link":meet,"start":"2026-12-10T18:10:00Z"])
+        let longer = try row(["i_cal_uid":uid,"hangout_link":meet,"end":"2026-12-10T19:30:00Z"])
+        let conflicting = try row(["i_cal_uid":uid,"hangout_link":"https://zoom.us/j/123456789"])
+        let missing = try row(["hangout_link":meet])
+        for copies in [[missing],[unmatched],[next],[longer],[local,conflicting],[conflicting,local],[]] {
+            XCTAssertEqual(Appointment.resolvingCalls([remote]) { copies },[remote])
+        }
+        let resolved = Appointment.resolvingCalls([remote]) { [next,local,local,unmatched] }
+        XCTAssertEqual(resolved.count,1)
+        XCTAssertEqual(resolved.first?.actionURL?.absoluteString,meet)
+        XCTAssertEqual(resolved.first?.inviteURL,remote.inviteURL)
+        XCTAssertEqual(resolved.first?.notes,remote.notes)
+        let plain = try row(["i_cal_uid":" "])
+        XCTAssertEqual(Appointment.resolvingCalls([local,plain]) { XCTFail("Unnecessary access"); return [] },[local,plain])
+        let revised = try row(["i_cal_uid":uid,"updated":"2026-12-10T17:02:00.000Z"])
+        let stale = try row(["i_cal_uid":uid,"updated":"2026-12-10T17:01:00Z","hangout_link":meet])
+        XCTAssertEqual(Appointment.resolvingCalls([revised]) { [stale] },[revised])
+        for copies in [[revised,stale],[stale,revised]] {
+            XCTAssertEqual(Appointment.resolvingCalls([remote]) { copies }.first?.actionURL,remote.inviteURL)
+        }
+        let restored = try row(["i_cal_uid":uid,"updated":"2026-12-10T17:03:00Z","hangout_link":meet])
+        XCTAssertEqual(Appointment.resolvingCalls([remote]) { [revised,restored] }.first?.joinURL,restored.joinURL)
+    }
+
+    func testDistinctCalendarIDsDoNotCollapseWhenTitleAndTimeMatch() throws {
+        let pair = ConnectedSources.events(["one","two"].map { id in event.merging(["i_cal_uid":id]) { $1 } })
+        XCTAssertEqual(pair.count,2)
+        let date = try XCTUnwrap(pair.first).start
+        for events in [pair,Array(pair.reversed())] {
+            XCTAssertEqual(Appointment.schedule(events + events,at:date),events)
+        }
+        let withoutID = try XCTUnwrap(ConnectedSources.events([event]).first)
+        XCTAssertEqual(Appointment.schedule(pair + [withoutID],at:date),pair)
+        XCTAssertEqual(Appointment.schedule([withoutID] + pair,at:date),pair)
+        let ambiguous = try XCTUnwrap(ConnectedSources.events([event.merging(["hangout_link":"https://zoom.us/j/123456789"]) { $1 }]).first)
+        XCTAssertEqual(Appointment.schedule(pair + [ambiguous],at:date),pair)
     }
 
     func testScheduleHasIndependentDayWindowAndPrefersJoinableDuplicate() throws {

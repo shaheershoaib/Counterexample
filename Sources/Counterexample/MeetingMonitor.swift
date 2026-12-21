@@ -58,7 +58,8 @@ enum MeetingMonitor {
                   !(event.attendees ?? []).contains(where: { $0.isCurrentUser && $0.participantStatus == .declined }),
                   let title = event.title, Appointment.visibleTitle(title) else { return nil }
             return Appointment(title:title,start:event.startDate,end:event.endDate,notes:event.notes ?? "",
-                               joinURL:event.url,location:event.location ?? "")
+                               joinURL:event.url,location:event.location ?? "",calendarUID:event.calendarItemExternalIdentifier,
+                               modified:event.lastModifiedDate)
         }
     }
 }

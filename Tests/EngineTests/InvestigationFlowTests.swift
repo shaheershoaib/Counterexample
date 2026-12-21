@@ -86,6 +86,7 @@ final class InvestigationFlowTests: XCTestCase {
                 XCTAssertTrue(prompts.first?.contains("Cite [R2] for the screen and any documented plan") == true)
                 XCTAssertTrue(prompts.first?.contains("prefer an unresolved decision") == true)
                 XCTAssertTrue(prompts.first?.contains("different fact from the opening") == true)
+                XCTAssertTrue(prompts.first?.contains("Name the prototype if verified") == true)
                 XCTAssertTrue(prompts.first?.contains("In the opening name the new or changed endpoint and its job if documented") == true)
                 XCTAssertFalse(prompts.first?.contains("for real") == true)
                 XCTAssertEqual(run.sources.count,2)
@@ -165,6 +166,7 @@ final class InvestigationFlowTests: XCTestCase {
         run.perform = { _,_,_,prompt in
             let late = prompt.contains("[R2]")
             XCTAssertEqual(prompt.contains("Cite [R2] for the screen and any documented plan"),late)
+            XCTAssertEqual(prompt.contains("Name the prototype if verified"),late)
             XCTAssertFalse(prompt.contains("what the prototype already gave us"))
             XCTAssertEqual(prompt.contains("Screen: Seat availability. It already received a count of available seats."),late)
             return "SAY: \(line)\n" + (late ? reason : "The seat list was already available [R1].")
@@ -612,7 +614,9 @@ final class InvestigationFlowTests: XCTestCase {
         }
         desk.hear("All concert tickets can be confirmed online immediately.")
         try await settle(run)
-        XCTAssertEqual(run.requests.count,2)
+        XCTAssertEqual(run.requests.count,1)
+        XCTAssertTrue(run.requests.first?.contains("[D1] Policy") == true)
+        XCTAssertFalse(run.requests.first?.contains("LOOKUP") == true)
         XCTAssertTrue(run.spokenLine?.contains("student group") == true)
         XCTAssertTrue(run.recommendation.contains("[D1]"))
         XCTAssertFalse(run.quiet)
@@ -709,12 +713,87 @@ final class InvestigationFlowTests: XCTestCase {
         }
         desk.hear("All concert ticket refunds should go to the buyer.")
         try await settle(run)
-        XCTAssertEqual(run.requests.count,2)
-        XCTAssertTrue(run.investigation?.line.contains("gift recipient") == true)
+        XCTAssertEqual(run.requests.count,1)
+        XCTAssertTrue(run.spokenLine?.contains("gift recipient") == true)
+        XCTAssertTrue(run.recommendation.contains("[D1]"))
+        XCTAssertNil(run.investigation)
         XCTAssertTrue(run.sources.isEmpty)
         XCTAssertEqual(run.evidence.count,2)
         desk.models.liveEnabled = false
         XCTAssertNil(run.investigation)
+        XCTAssertTrue(run.evidence.isEmpty)
+    }
+
+    func testSlowDocumentSearchRunsOnceAndDoesNotBlockTheFirstPoint() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.manual = true
+        desk.retaining = false
+        desk.models.liveEnabled = true
+        desk.manualSources = [("Policy","Concert tickets for student groups require manual approval.")]
+        desk.meeting.coach.add("Concert tickets can be booked online.",source:"FAQ")
+        let search = expectation(description:"one scoped lookup")
+        search.assertForOverFulfill = true
+        run.searchDocuments = { query,documents,subject in
+            search.fulfill()
+            try await Task.sleep(for:.milliseconds(500))
+            return try await ReviewSearch.find(query,in:documents,subject:subject)
+        }
+        run.perform = { _,_,_,prompt in
+            if prompt.contains("[D1]") {
+                return "SAY: Student groups still need approval.\nThe policy requires approval for groups [D1]."
+            }
+            return "SAY: Booking online doesn't guarantee immediate confirmation.\nThe FAQ covers booking only [A]."
+        }
+        desk.hear("All concert tickets can be confirmed online immediately.")
+        try await settle(run)
+        await fulfillment(of:[search],timeout:1)
+        XCTAssertLessThan(try XCTUnwrap(run.firstLineMS),400)
+        XCTAssertEqual(run.requests.count,2)
+        XCTAssertFalse(run.requests[0].contains("[D1]"))
+        XCTAssertTrue(run.investigation?.reason.contains("[D1]") == true)
+    }
+
+    func testEarlyDocumentCannotBeIgnoredOrTurnedIntoAnotherLookup() async throws {
+        for suffix in ["[A].","[D2].","LOOKUP"] {
+            let desk = Desk(), run = desk.models.live
+            desk.manual = true
+            desk.retaining = false
+            desk.models.liveEnabled = true
+            desk.manualSources = [("Policy","Concert tickets for student groups require manual approval.")]
+            desk.meeting.coach.add("Concert tickets can be booked online.",source:"FAQ")
+            run.perform = { _,_,_,prompt in
+                XCTAssertTrue(prompt.contains("[D1] Policy"))
+                return suffix == "LOOKUP" ? "LOOKUP student groups" :
+                    "SAY: All groups can book tickets immediately.\nOnline booking is available " + suffix
+            }
+            desk.hear("All concert tickets can be confirmed online immediately.")
+            try await settle(run)
+            XCTAssertEqual(run.requests.count,1)
+            XCTAssertNil(run.spokenLine)
+            XCTAssertFalse(run.error.isEmpty)
+        }
+    }
+
+    func testEarlyDocumentRetractionDiscardsThePendingReply() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.models.liveEnabled = true
+        var current = true
+        var pending: CheckedContinuation<String,Never>?
+        let material = ReviewMaterial(documents:[("Rules","Concert tickets for groups require approval.")],
+            evidenceCount:1,subject:Coach.liveSubject("Concert tickets",projects:[]),
+            currentSources:{ current },turnID:UUID(),
+            passages:["Concert tickets are sold online."])
+        run.perform = { _,_,_,prompt in
+            XCTAssertTrue(prompt.contains("[D1] Rules"))
+            return await withCheckedContinuation { pending = $0 }
+        }
+        run.advise(desk.models,preview:"Can everyone book concert tickets online?",material:material)
+        for _ in 0..<80 where pending == nil { try await Task.sleep(for:.milliseconds(8)) }
+        XCTAssertNotNil(pending)
+        current = false
+        pending?.resume(returning:"SAY: Groups still need approval.\nApproval is required [D1].")
+        try await settle(run)
+        XCTAssertNil(run.spokenLine)
         XCTAssertTrue(run.evidence.isEmpty)
     }
 
@@ -2199,6 +2278,9 @@ final class InvestigationFlowTests: XCTestCase {
             XCTAssertEqual(run.requests.count,1)
             XCTAssertEqual(run.turnID,desk.meeting.turns.last?.id)
             XCTAssertTrue(desk.records.isEmpty)
+            if name == "first person" {
+                XCTAssertTrue(run.requests.first?.contains("One family pass admits the entire household.") == true)
+            }
             let verdict: String
             if !run.error.isEmpty { verdict = "failed" }
             else if run.quiet { verdict = "quiet" }

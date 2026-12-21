@@ -167,6 +167,37 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(try archive.load().isEmpty)
     }
 
+    @MainActor func testAuthorizedCopyOpensCallEarlyAndRejoinsUntilRefresh() async throws {
+        let desk = Desk(), start = Date()
+        let link = try XCTUnwrap(URL(string:"https://meet.google.com/abc-defg-hij"))
+        let remote = Appointment(title:"Demo",start:start,end:start + 1200,
+                                 calendarInvite:"https://www.google.com/calendar/event?eid=synthetic",calendarUID:"id")
+        let local = Appointment(title:"Demo",start:start,end:start + 1200,joinURL:link,calendarUID:"id")
+        var now = start - 3600, opened = [URL]()
+        desk.agendaNow = { now }
+        desk.openMeeting = { opened.append($0); return true }
+        desk.readAgenda = { _ in Appointment.resolvingCalls([remote]) { [local] } }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        let call = try XCTUnwrap(desk.agenda.first)
+        XCTAssertEqual(desk.joinLabel(call),"Join")
+        desk.join(call)
+        let other = Appointment(title:"Demo",start:start,end:start + 1200,joinURL:link,calendarUID:"other")
+        XCTAssertEqual(desk.joinLabel(other),"Join")
+        now = start + 900
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.joinLabel(call),"Rejoin")
+        desk.join(call)
+        desk.readAgenda = { _ in Appointment.resolvingCalls([remote]) { [] } }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.join(call)
+        XCTAssertEqual(opened,[link,link])
+        XCTAssertEqual(desk.agenda,[remote])
+        XCTAssertEqual(desk.joinLabel(remote),"Open invite")
+    }
+
     @MainActor func testOpenInvitePreservesCallStateAndRejectsRevocationOrExpiry() async throws {
         let desk = Desk(), end = Date()
         let invite = "https://www.google.com/calendar/event?eid=syntheticToken"

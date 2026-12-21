@@ -15,10 +15,19 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("Don't claim to know what the timing excludes"))
                 XCTAssertTrue(prompt.contains("Do not call records fake"))
                 XCTAssertTrue(prompt.contains("one breath"))
-                XCTAssertTrue(prompt.contains("Lead with a direct exception"))
+                XCTAssertTrue(prompt.contains("Skip verdicts"))
+                XCTAssertTrue(prompt.contains("promise beyond the evidence"))
+                XCTAssertFalse(prompt.contains("PASS for routine news, weak signals"))
                 XCTAssertTrue(prompt.contains("Never assume another project lacks it"))
+                XCTAssertTrue(prompt.contains("Name the verified setting"))
+                XCTAssertTrue(prompt.contains("without repeating the timing"))
+                XCTAssertTrue(prompt.contains("test the conclusion against earlier turns"))
+                XCTAssertTrue(prompt.contains("decisive fact or action in the opening"))
+                XCTAssertFalse(prompt.contains("acknowledge the quick part"))
             }
             XCTAssertFalse(next.contains("Use PASS when silent"))
+            XCTAssertTrue(first.contains("question in the opening only"))
+            XCTAssertEqual(first.contains("fact, no questions"),!structured)
             XCTAssertFalse(next.contains("WHY:"))
         }
     }

@@ -119,9 +119,19 @@ public enum ConnectedSources {
                   let name = event["summary"] as? String, Appointment.visibleTitle(name),
                   let start = formatter.date(from:event["start"] as? String ?? ""),
                   let end = formatter.date(from:event["end"] as? String ?? "") else { return nil }
+            let conference = (event["conference_data"] ?? event["conferenceData"]) as? [String:Any]
+            let entries = (conference?["entry_points"] ?? conference?["entryPoints"]) as? [[String:Any]] ?? []
+            var links = [event["hangout_link"],event["hangoutLink"]].compactMap { $0 as? String }
+            for entry in entries.prefix(12) {
+                if (entry["entry_point_type"] ?? entry["entryPointType"]) as? String == "video",
+                   let uri = entry["uri"] as? String { links.append(uri) }
+            }
+            let updated = (event["updated"] as? String).flatMap {
+                formatter.date(from:$0) ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds:true).parse($0))
+            }
             return Appointment(title:name,start:start,end:end,notes:event["description"] as? String ?? "",
-                               joinURL:(event["hangout_link"] as? String).flatMap { URL(string:$0) },
-                               location:event["location"] as? String ?? "",calendarInvite:event["url"] as? String)
+                               location:event["location"] as? String ?? "",calendarInvite:event["url"] as? String,
+                               videoLinks:links,calendarUID:event["i_cal_uid"] as? String,modified:updated)
         }
     }
 

@@ -5,6 +5,64 @@ import XCTest
 
 @MainActor
 final class MeetingMenuTests: XCTestCase {
+    func testMenuGroupsCallsAndOpensTheSelectedLinkThroughGrace() async throws {
+        _ = NSApplication.shared
+        let desk = Desk(), lifetime = Lifetime(desk:desk)
+        var now = Date(), opened: [URL] = []
+        let link = try XCTUnwrap(URL(string:"https://meet.google.com/abc-defg-hij"))
+        let active = Appointment(title:"Customer review",start:now - 300,end:now + 240,joinURL:link)
+        let recent = Appointment(title:"Retro",start:now - 900,end:now - 300,
+                                 joinURL:URL(string:"https://zoom.us/j/123456789"))
+        let later = Appointment(title:"Daily planning",start:now + 1800,end:now + 2700,joinURL:link,
+                                calendarInvite:"https://www.google.com/calendar/event?eid=syntheticToken")
+        desk.agendaNow = { now }
+        desk.readAgenda = { _ in [later,recent,active] }
+        desk.openMeeting = { opened.append($0); return true }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        let menu = lifetime.statusMenu(listening:false)
+        XCTAssertEqual(menu.items.filter(\.isSectionHeader).map(\.title),["Now","Upcoming","Recently ended"])
+        XCTAssertEqual(menu.items.filter { $0.representedObject is Appointment }.map(\.title),
+                       [active.title,later.title,recent.title])
+        let choice = try XCTUnwrap(menu.items.firstIndex { $0.title == later.title })
+        let row = menu.items[choice]
+        XCTAssertTrue(row.subtitle?.contains(later.start.formatted(date:.omitted,time:.shortened)) == true)
+        XCTAssertTrue(row.subtitle?.contains("in 30m") == true)
+        XCTAssertEqual(row.badge?.stringValue,"Join")
+        XCTAssertNotNil(row.image)
+        XCTAssertTrue(row.accessibilityLabel()?.contains("Join") == true)
+        menu.performActionForItem(at:choice)
+        XCTAssertEqual(opened,[link])
+        now = later.end + 780
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        let late = lifetime.statusMenu(listening:false)
+        let rejoin = try XCTUnwrap(late.items.firstIndex { $0.title == later.title })
+        XCTAssertEqual(late.items[rejoin].badge?.stringValue,"Rejoin")
+        late.performActionForItem(at:rejoin)
+        now = later.end + Appointment.joinGrace
+        late.performActionForItem(at:rejoin)
+        XCTAssertEqual(opened,[link,link])
+        XCTAssertNil(desk.audio.status)
+    }
+
+    func testCurrentMeetingNameStillOpensMenuWhenListeningWithoutNextEvent() async throws {
+        _ = NSApplication.shared
+        let desk = Desk(), now = Date()
+        desk.agendaNow = { now }
+        desk.readAgenda = { _ in [Appointment(title:"Demo",start:now - 60,end:now + 600)] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.callPrompt = "Zoom"
+        XCTAssertNil(desk.nextMeeting)
+        for listening in [false,true] {
+            let status = MeetingStatus(desk:desk,listening:listening)
+            XCTAssertEqual(status.title,(listening ? " Listening" : " Call") + " · Demo · Now")
+            XCTAssertTrue(status.hasMeetingName)
+            XCTAssertTrue(status.hint.contains("Click the name"))
+        }
+    }
+
     func testOpenInviteFromReminderAndMenuNeverJoins() async throws {
         _ = NSApplication.shared
         let desk = Desk(), lifetime = Lifetime(desk:desk), now = Date()
@@ -25,8 +83,8 @@ final class MeetingMenuTests: XCTestCase {
         notice.joinButton.performClick(nil)
         XCTAssertTrue(desk.meetingReminder.isEmpty)
         let menu = lifetime.statusMenu(listening:false)
-        let action = try XCTUnwrap(menu.items.firstIndex { $0.title.hasPrefix("Open invite · Planning") })
-        XCTAssertTrue(menu.items.contains { $0.title.hasPrefix("Join Demo") })
+        let action = try XCTUnwrap(menu.items.firstIndex { $0.title == "Planning" && $0.badge?.stringValue == "Open invite" })
+        XCTAssertTrue(menu.items.contains { $0.title == "Demo" && $0.badge?.stringValue == "Join" })
         XCTAssertFalse(menu.items.contains { $0.title.contains("syntheticToken") })
         menu.performActionForItem(at:action)
         XCTAssertTrue(desk.joined.isEmpty)
@@ -68,14 +126,15 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertTrue(desk.meetingReminder.isEmpty)
         XCTAssertTrue(desk.meetingCues.isEmpty)
         let menu = lifetime.statusMenu(listening:false)
-        XCTAssertEqual(menu.items.filter { $0.title.hasPrefix("Join ") }.count,2)
-        XCTAssertTrue(menu.items.contains { $0.title.hasPrefix("Client lunch") && !$0.isEnabled })
-        let selected = try XCTUnwrap(menu.items.firstIndex { $0.title.hasPrefix("Join Product planning") })
+        XCTAssertEqual(menu.items.filter { $0.badge?.stringValue == "Join" }.count,2)
+        XCTAssertTrue(menu.items.contains { $0.title == "Client lunch" && $0.badge?.stringValue == "No link" && !$0.isEnabled })
+        let selected = try XCTUnwrap(menu.items.firstIndex { $0.title == "Product planning" && $0.badge?.stringValue == "Join" })
+        XCTAssertTrue(menu.items[selected].subtitle?.contains("in 3h 11m") == true)
         menu.performActionForItem(at:selected)
         XCTAssertEqual(opened,[try XCTUnwrap(second.joinURL)])
         let next = lifetime.statusMenu(listening:false)
-        let rejoin = try XCTUnwrap(next.items.firstIndex { $0.title.hasPrefix("Rejoin Product planning") })
-        XCTAssertTrue(next.items.contains { $0.title.hasPrefix("Join Design review") })
+        let rejoin = try XCTUnwrap(next.items.firstIndex { $0.title == "Product planning" && $0.badge?.stringValue == "Rejoin" })
+        XCTAssertTrue(next.items.contains { $0.title == "Design review" && $0.badge?.stringValue == "Join" })
         desk.readAgenda = { _ in [later] }
         desk.refreshAgenda(now)
         await desk.agendaTask?.value
@@ -119,14 +178,14 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertTrue(desk.meetingReminder.isEmpty)
         XCTAssertEqual(MeetingStatus(desk:desk,listening:false).title," Confidential demo · Now")
         let menu = lifetime.statusMenu(listening:false)
-        let action = try XCTUnwrap(menu.items.firstIndex { $0.title.hasPrefix("Join ") })
+        let action = try XCTUnwrap(menu.items.firstIndex { $0.badge?.stringValue == "Join" })
         menu.performActionForItem(at:action)
         XCTAssertEqual(opened,[link])
         XCTAssertEqual(desk.surface,.memory)
         XCTAssertNil(desk.modal)
         XCTAssertNil(desk.audio.status)
         let stale = lifetime.statusMenu(listening:false)
-        let rejoin = try XCTUnwrap(stale.items.firstIndex { $0.title.hasPrefix("Rejoin ") })
+        let rejoin = try XCTUnwrap(stale.items.firstIndex { $0.badge?.stringValue == "Rejoin" })
         desk.readAgenda = { _ in [] }
         desk.refreshAgenda(now)
         await desk.agendaTask?.value
@@ -170,9 +229,9 @@ final class MeetingMenuTests: XCTestCase {
         XCTAssertEqual(MeetingStatus(desk:desk,listening:true).title," Listening · Demo · 1m")
         let menu = lifetime.statusMenu(listening:true)
         XCTAssertEqual(menu.items.first?.title,"Stop listening")
-        XCTAssertEqual(menu.items.filter { $0.title.hasPrefix("Join ") }.count,2)
+        XCTAssertEqual(menu.items.filter { $0.badge?.stringValue == "Join" }.count,2)
         desk.toggleDetection()
         XCTAssertEqual(MeetingStatus(desk:desk,listening:false).symbol,"pause.circle")
-        XCTAssertFalse(lifetime.statusMenu(listening:false).items.contains { $0.title.hasPrefix("Join ") })
+        XCTAssertFalse(lifetime.statusMenu(listening:false).items.contains { $0.badge?.stringValue == "Join" })
     }
 }

@@ -77,24 +77,67 @@ public struct Appointment: Equatable {
     public let title: String
     public let start, end: Date
     public let notes: String
-    public let joinURL: URL?
+    public private(set) var joinURL: URL?
     public let inviteURL: URL?
+    private struct Instance: Hashable {
+        let uid: String
+        let start, end: Date
+    }
+    private let instance: Instance?
+    private let modified: Date?
+    public var calendarUID: String? { instance?.uid }
     public var actionURL: URL? { joinURL ?? inviteURL }
     public init(title: String, start: Date, end: Date, notes: String = "", joinURL: URL? = nil,
-                location: String = "", calendarInvite: String? = nil) {
+                location: String = "", calendarInvite: String? = nil, videoLinks: [String] = [],
+                calendarUID: String? = nil, modified: Date? = nil) {
         let label = Self.clean(String(title.prefix(500)))
         self.title = label.isEmpty ? "Meeting" : String(label.prefix(140))
         self.start = start
         self.end = end
+        self.modified = modified
+        self.instance = calendarUID.flatMap { uid in
+            guard uid.utf8.count <= 1024, !uid.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
+            return Instance(uid:uid,start:start,end:end)
+        }
         let text = String(notes.prefix(5000))
         self.notes = Self.clean(text)
-        self.joinURL = joinURL.flatMap(Self.validated) ?? Self.link(in:String(location.prefix(2048))) ?? Self.link(in:text)
+        let video = videoLinks.lazy.compactMap { URL(string:$0,encodingInvalidCharacters:false) }
+            .compactMap(Self.validated).first
+        self.joinURL = joinURL.flatMap(Self.validated) ?? video ?? Self.link(in:String(location.prefix(2048))) ?? Self.link(in:text)
         self.inviteURL = calendarInvite.flatMap { raw in
             guard raw.utf8.count <= 1200, let link = raw.wholeMatch(of:
                 #/https://www\.google\.com/calendar/event\?eid=[A-Za-z0-9_-]{1,1024}={0,2}(?:&ctz=([A-Za-z0-9_+/-]{1,80}))?/#)
             else { return nil }
             if let zone = link.1, !TimeZone.knownTimeZoneIdentifiers.contains(String(zone)) { return nil }
             return URL(string:raw,encodingInvalidCharacters:false)
+        }
+    }
+
+    // An iCalendar UID alone covers a whole series. Import only the validated
+    // destination of one occurrence, never its local notes or unrelated events.
+    public static func resolvingCalls(_ events: [Self], local: () -> [Self]) -> [Self] {
+        var missing = Set(events.compactMap { $0.joinURL == nil ? $0.instance : nil })
+        for event in events where event.joinURL != nil {
+            if let key = event.instance { missing.remove(key) }
+        }
+        guard !missing.isEmpty else { return events }
+        var copies: [Instance:[Self]] = [:]
+        for copy in local() {
+            guard let key = copy.instance, missing.contains(key) else { continue }
+            copies[key,default:[]].append(copy)
+        }
+        return events.map { event in
+            guard let key = event.instance, let candidates = copies[key] else { return event }
+            let removed = candidates.compactMap { $0.joinURL == nil ? $0.modified : nil }.max()
+            let urls = Set(candidates.compactMap { copy -> URL? in
+                if let removed, (copy.modified ?? .distantPast) <= removed { return nil }
+                if let updated = event.modified, let revision = copy.modified, revision < updated { return nil }
+                return copy.joinURL
+            })
+            guard urls.count == 1 else { return event }
+            var resolved = event
+            resolved.joinURL = urls.first
+            return resolved
         }
     }
 
@@ -119,6 +162,22 @@ public struct Appointment: Equatable {
     }
 
     private static func validated(_ url: URL) -> URL? {
+        guard url.absoluteString.utf8.count <= 5000 else { return nil }
+        // Extract one target locally. Never open the wrapper or follow a second redirect.
+        if url.absoluteString.hasPrefix("https://www.google.com/url?") {
+            guard let wrapper = URLComponents(url:url,resolvingAgainstBaseURL:false), wrapper.fragment == nil,
+                  let items = wrapper.queryItems,
+                  items.allSatisfy({ ["q","url","sa","source","ust","usg","ved","opi"].contains($0.name) })
+            else { return nil }
+            let targets = items.filter { $0.name == "q" || $0.name == "url" }
+            guard targets.count == 1, let value = targets[0].value,
+                  let target = URL(string:value,encodingInvalidCharacters:false) else { return nil }
+            return direct(target)
+        }
+        return direct(url)
+    }
+
+    private static func direct(_ url: URL) -> URL? {
         guard let parts = URLComponents(url:url,resolvingAgainstBaseURL:false),
               parts.scheme?.lowercased() == "https", parts.port == nil, parts.fragment == nil,
               parts.user == nil, parts.password == nil, let host = parts.percentEncodedHost?.lowercased(),
@@ -151,9 +210,17 @@ public struct Appointment: Equatable {
 
     public static func schedule(_ events: [Self], at date: Date, grace: TimeInterval = 0) -> [Self] {
         var selected: [Self] = []
-        for item in events where item.start < date + 86400 && date < item.end + grace &&
+        // An unlabelled copy cannot decide which of two known meetings gets its link.
+        let ordered = events.filter { $0.calendarUID != nil } + events.filter { $0.calendarUID == nil }
+        for item in ordered where item.start < date + 86400 && date < item.end + grace &&
             item.end > item.start && item.end.timeIntervalSince(item.start) <= 8 * 3600 {
-            if let index = selected.firstIndex(where: { $0.title == item.title && $0.start == item.start }) {
+            if let index = selected.firstIndex(where: {
+                $0.title == item.title && $0.start == item.start &&
+                (item.calendarUID == nil || $0.calendarUID == item.calendarUID)
+            }) {
+                if item.calendarUID == nil, selected.dropFirst(index + 1).contains(where: {
+                    $0.title == item.title && $0.start == item.start
+                }) { continue }
                 let previous = selected[index]
                 if (previous.end > date) != (item.end > date) {
                     if item.end > date { selected[index] = item }

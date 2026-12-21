@@ -24,14 +24,15 @@ struct MeetingStatus: Equatable {
     private(set) var hasMeetingName = false
 
     @MainActor init(desk: Desk, listening: Bool) {
-        let upcoming = desk.paused ? nil : desk.nextMeeting
-        let suffix = upcoming.map { " · " + String($0.event.menuName.prefix(13)) + " · " + $0.remaining } ?? ""
-        let detail = upcoming.map { " Next meeting · " + $0.event.menuName + " · " + $0.remaining } ?? ""
+        let meeting = desk.paused ? nil : desk.nextMeeting?.event ?? desk.meetingCues.first?.event
+        let time = desk.nextMeeting?.remaining ?? (desk.meetingCues.first?.phase == .current ? "Now" : "Recent")
+        let suffix = meeting.map { " · " + String($0.menuName.prefix(13)) + " · " + time } ?? ""
+        let detail = meeting.map { " " + $0.menuName + " · " + time + ". Click the name for meetings." } ?? ""
+        hasMeetingName = meeting != nil
         if listening {
             symbol = "waveform.circle.fill"
             title = " Listening" + suffix
             hint = "Counterexample is listening. Right-click to stop." + detail
-            hasMeetingName = upcoming != nil
         } else if desk.paused {
             symbol = "pause.circle"
             title = ""
@@ -40,13 +41,10 @@ struct MeetingStatus: Equatable {
             symbol = "quote.bubble.fill"
             title = " Call" + suffix
             hint = "Counterexample · Call detected." + detail
-            hasMeetingName = upcoming != nil
-        } else if let event = desk.nextMeeting?.event ?? desk.meetingCues.first?.event {
+        } else if let event = meeting {
             symbol = "calendar.badge.clock"
-            hasMeetingName = true
             let name = event.menuName
             let short = name.count > 20 ? String(name.prefix(19)) + "…" : name
-            let time = desk.nextMeeting?.remaining ?? (desk.meetingCues.first?.phase == .current ? "Now" : "Recent")
             title = " " + short + " · " + time
             hint = "Counterexample · " + name + " · " + event.start.formatted(date:.abbreviated,time:.shortened) +
                 " · " + time + ". Click the name for meetings. Right-click for all controls."
@@ -257,19 +255,35 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
             menu.addItem(withTitle:title,action:action,keyEquivalent:"").target = self
         }
         if listening { add("Stop listening",#selector(stop)) }
-        for event in desk.agenda {
-            let time = event.start.formatted(date:Calendar.current.isDateInToday(event.start) ? .omitted : .abbreviated,time:.shortened)
-            let name = String(event.menuName.prefix(48)) + " · " + time
-            guard let label = desk.joinLabel(event) else {
-                menu.addItem(withTitle:name + " · No link",action:nil,keyEquivalent:"").isEnabled = false
-                continue
+        let now = desk.agendaNow()
+        let sections = [
+            ("Now",desk.agenda.filter { $0.start <= now && now < $0.end }),
+            ("Upcoming",desk.agenda.filter { now < $0.start }),
+            ("Recently ended",desk.agenda.filter { $0.actionURL != nil && $0.end <= now && now < $0.end + Appointment.joinGrace })
+        ]
+        for (heading,events) in sections where !events.isEmpty {
+            menu.addItem(.sectionHeader(title:heading))
+            for event in events {
+                let name = event.menuName
+                let title = name.count > 48 ? String(name.prefix(47)) + "…" : name
+                let label = desk.joinLabel(event)
+                let row = menu.addItem(withTitle:title,action:label == nil ? nil : #selector(joinMeeting(_:)),keyEquivalent:"")
+                let sameDay = Calendar.current.isDate(event.start,inSameDayAs:now)
+                var time = event.start.formatted(date:sameDay ? .omitted : .abbreviated,time:.shortened)
+                if event.start > now {
+                    let minutes = Int(ceil(event.start.timeIntervalSince(now) / 60))
+                    time += " · in " + MeetingCountdown(event:event,minutes:minutes).remaining
+                }
+                let action = label ?? "No link"
+                row.subtitle = time
+                row.badge = NSMenuItemBadge(string:action)
+                row.image = NSImage(systemSymbolName:event.joinURL == nil ? "calendar" : "video",accessibilityDescription:nil)
+                row.setAccessibilityLabel("\(name), \(time), \(action)")
+                row.target = self
+                row.representedObject = event
+                row.toolTip = name
+                row.isEnabled = label != nil && !desk.loadingAgenda
             }
-            let title = label + (event.joinURL == nil ? " · " : " ") + name
-            let row = menu.addItem(withTitle:title,action:#selector(joinMeeting(_:)),keyEquivalent:"")
-            row.target = self
-            row.representedObject = event
-            row.toolTip = event.menuName
-            row.isEnabled = !desk.loadingAgenda
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         add("Live",#selector(openLive))

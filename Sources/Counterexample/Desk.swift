@@ -27,7 +27,8 @@ struct MeetingCue: Equatable {
 struct Occurrence: Hashable {
     let title: String
     let start: Date
-    init(_ event: Appointment) { title = event.title; start = event.start }
+    let calendarUID: String?
+    init(_ event: Appointment) { title = event.title; start = event.start; calendarUID = event.calendarUID }
 }
 
 @MainActor
@@ -370,7 +371,9 @@ final class Desk: ObservableObject {
     var agendaRefresh = Date.distantPast
     var readAgenda: (Date) async -> [Appointment]? = { date in
         await Task.detached(priority:.utility) {
-            if let remote = try? ConnectedSources.calendar(at:date,upcoming:true) { return remote }
+            if let remote = try? ConnectedSources.calendar(at:date,upcoming:true) {
+                return Appointment.resolvingCalls(remote) { MeetingMonitor.localEvents(at:date,upcoming:true) }
+            }
             guard MeetingMonitor.calendarAllowed else { return nil }
             return MeetingMonitor.localEvents(at:date,upcoming:true)
         }.value
