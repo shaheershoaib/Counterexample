@@ -520,7 +520,7 @@ final class ReviewRun: ObservableObject {
                         let label = "[R\(sources.count + 1)]"
                         let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
                         let guidance = """
-                        Answer in two short sentences. For an estimate, grant the quick edit. Explain what the prototype already provided and which work the timing misses. Give the documented kind of endpoint and its job when relevant. Never infer deployment. For readiness, lead with direct evidence about the exact action and its outcome. Prefer a demonstrated failure over a possible risk. In the example, show what a listener could observe and what it leaves undecided. Cite \(label) for the screen and plan. Cite any control separately. The edit is already shown below the example. Cite its label only if you repeat its exact Action phrase.
+                        For an estimate, acknowledge the quick change and say what the prototype did for us. In a separate sentence, name the work the plan calls for, including what a new or changed endpoint would do if documented. Never infer deployment. For readiness, lead with the observed outcome of the exact action. For the example, prefer an unresolved decision and the specific shortcut that hides it. Give a different fact from the opening. Cite \(label) for the screen and plan. Cite any control separately. The edit is already shown below the example. Cite its label only if you repeat its exact Action phrase.
                         """
                         if ModelReview.shareable(record), !settings.containsKey(in:record),
                            preview.count + record.count + guidance.count + 2 <= 8000 {

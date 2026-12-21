@@ -84,6 +84,8 @@ final class InvestigationFlowTests: XCTestCase {
                 XCTAssertTrue(prompts.first?.contains("[R2] \(trace) · \(detail)") == true)
                 XCTAssertTrue(run.sources.last?.contains("Screen: Seat availability. It already received a count of available seats.") == true)
                 XCTAssertTrue(prompts.first?.contains("Cite [R2] for the screen and plan") == true)
+                XCTAssertTrue(prompts.first?.contains("prefer an unresolved decision") == true)
+                XCTAssertTrue(prompts.first?.contains("different fact from the opening") == true)
                 XCTAssertEqual(run.sources.count,2)
                 if kind == "no contract change" {
                     XCTAssertTrue(run.quiet)

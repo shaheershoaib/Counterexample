@@ -101,7 +101,8 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(request.contains("plan"))
                 XCTAssertTrue(request.contains("simulated"))
                 XCTAssertTrue(request.contains("where the records come from"))
-                XCTAssertTrue(request.contains("what someone could show"))
+                XCTAssertTrue(request.contains("continue the spoken reply with a specific example showing a second fact"))
+                XCTAssertTrue(request.contains("No presentation instructions"))
                 XCTAssertTrue(request.contains(source))
                 XCTAssertEqual(request.components(separatedBy:claim).count,2)
             }
