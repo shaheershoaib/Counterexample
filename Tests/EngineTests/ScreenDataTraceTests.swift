@@ -25,6 +25,8 @@ extension WorkEvidenceTests {
         XCTAssertTrue(proof.context.contains("totals"))
         XCTAssertTrue(proof.reference.contains(file) && proof.reference.contains("line 2"))
         XCTAssertTrue(fact.1.contains("Screen title: Order Dashboard"))
+        XCTAssertTrue(fact.1.contains("Action phrase: reusing the existing list of orders."))
+        XCTAssertFalse(fact.1.contains(file))
         XCTAssertFalse(fact.1.contains("Staff Calendar"))
         let check = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:false)
         XCTAssertTrue(check.changes.isEmpty)

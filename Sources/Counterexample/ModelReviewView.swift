@@ -177,10 +177,12 @@ final class ReviewRun: ObservableObject {
     var evidence: [String] { passages + sources }
 
     private var additionalSource: String?
+    private var earlyChange: String?
 
     // Only show a source already admitted to this turn, never a provisional AI answer.
     var earlyEvidence: String? {
         guard busy, spokenLine == nil, !lookingUpWork else { return nil }
+        if let earlyChange { return earlyChange }
         if let additionalSource { return additionalSource }
         if let api = sources.first(where:{ $0.contains(#/^\[R\d+\] API /#) }) {
             if let header = api.range(of:". Header mentions "), let title = api.range(of:" · ") {
@@ -280,6 +282,7 @@ final class ReviewRun: ObservableObject {
         draftIsCurrent = nil
         requests = []
         additionalSource = nil
+        earlyChange = nil
         sources = []
         lookingUpWork = false
         searchedWork = false
@@ -342,7 +345,15 @@ final class ReviewRun: ObservableObject {
     // Associate only admitted records, after filtering assigns each turn's actual labels.
     private struct Changes {
         var byLabel: [String:WorkEvidence.ScreenChange] = [:]
+        var primaryActions: [String:String] = [:]
         var byScreenSource: [String:WorkEvidence.ScreenChange] = [:]
+
+        func validate(_ line: String?, reason: String) throws {
+            guard let line else { return }
+            for (label,action) in primaryActions where reason.contains(label) {
+                guard line.localizedCaseInsensitiveContains(action) else { throw ModelReview.Failure.mismatchedEdit }
+            }
+        }
 
         func cited(in reason: String) -> WorkEvidence.ScreenChange? {
             var matched: WorkEvidence.ScreenChange?
@@ -376,6 +387,7 @@ final class ReviewRun: ObservableObject {
         let earlier = Set((0..<count).map { "[R\($0+1)]" } + ModelReview.labels.prefix(passageCount).map { "[\($0)]" })
         let result = try ModelReview.liveAssessment(raw,citations:earlier,work:labels)
         guard let line = result.line else { return nil }
+        try changes.validate(line,reason:result.answer)
         var admitted = changes
         if git {
             for (i,fact) in facts.prefix(3).enumerated() {
@@ -444,6 +456,10 @@ final class ReviewRun: ObservableObject {
                         guard ModelReview.shareable(line), !settings.containsKey(in:line),
                               preview.count + line.count <= 6480 else { continue }
                         if live, title.hasPrefix("Git "), let change = snapshot?.changes[title] {
+                            if earlyChange == nil, material.currentSources() {
+                                earlyChange = "\(label) \(change.screen) · \(change.observed) \(change.context)"
+                            }
+                            changes.primaryActions[label] = change.action
                             changes.byLabel[label] = change
                             changes.byScreenSource["Screen data " + title.dropFirst(4)] = change
                         } else if live, title.hasPrefix("API ") {
@@ -574,6 +590,7 @@ final class ReviewRun: ObservableObject {
                     let work = Set((0..<primaryCount).map { "[R\($0 + 1)]" })
                     if live {
                         let advice = try ModelReview.liveAssessment(result,citations:citations,work:work)
+                        try changes.validate(advice.line,reason:advice.answer)
                         let repeated = advice.line.map { Self.repeated($0,in:material) } ?? false
                         line = repeated ? nil : advice.line
                         if !repeated, let extra = advice.example, !workTimedOut, !canRetryWork {
@@ -631,7 +648,7 @@ final class ReviewRun: ObservableObject {
                 // service failure only wait for a request that was already in flight.
                 let malformed: Bool
                 switch error as? ModelReview.Failure {
-                case .unsupported, .missingCitation, .vague, .noJudgment, .tooLong: malformed = true
+                case .unsupported, .missingCitation, .mismatchedEdit, .vague, .noJudgment, .tooLong: malformed = true
                 default: malformed = false
                 }
                 if let extra, malformed || additionalSource != nil {

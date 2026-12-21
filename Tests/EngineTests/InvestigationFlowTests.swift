@@ -35,6 +35,56 @@ final class InvestigationFlowTests: XCTestCase {
         observed:"The screen reuses the seat list while the data stays the same.",context:"It already received a count of available seats.",
         reference:"birch-web @ abcdef12 · bookings/availability.tsx · line 42")
 
+    func testNamedScreenFactIsReadableBeforeEitherReviewAndClearsOnWithdrawal() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.models.liveEnabled = true
+        var held: CheckedContinuation<String,Never>?
+        run.perform = { _,_,_,_ in await withCheckedContinuation { held = $0 } }
+        run.advise(desk.models,preview:"Changes are always easy.",material:ReviewMaterial(work:{
+            let title = "Git birch-web @ abcdef12"
+            var sample = WorkEvidence.Snapshot([(title,"Modified seats."),("API birch-web @ abcdef12","Header notes")])
+            sample.changes[title] = self.screen
+            return sample
+        },turnID:UUID()))
+        for _ in 0..<90 where held == nil { try await Task.sleep(for:.milliseconds(8)) }
+        XCTAssertTrue(run.earlyEvidence?.contains(screen.screen) == true)
+        XCTAssertTrue(run.earlyEvidence?.contains(screen.observed) == true)
+        XCTAssertNil(run.spokenLine)
+        desk.models.liveEnabled = false
+        held?.resume(returning:"PASS")
+        try await settle(run)
+        XCTAssertNil(run.earlyEvidence)
+        XCTAssertNil(run.change)
+    }
+
+    func testBothReviewOrdersRejectRewritingAQuotedOperation() async throws {
+        for badPrimary in [false,true] {
+            let desk = Desk(), run = desk.models.live
+            desk.models.liveEnabled = true
+            let phrase = "reusing the existing list of seats"
+            let accepted = "Reusing the existing list of seats could be quick, but two people might still book the same seat."
+            let wrong = "Rearranging the prices on the screen takes minutes."
+            run.perform = { _,_,_,prompt in
+                let second = prompt.contains("[R2]")
+                if second == badPrimary { try await Task.sleep(for:.milliseconds(65)) }
+                let line = second == badPrimary ? accepted : wrong
+                return "SAY: \(line)\nThe same list [R1]" + (second ? " uses sample seats [R2]." : ".")
+            }
+            run.advise(desk.models,preview:"Every booking change is easy.",material:ReviewMaterial(work:{
+                var change = self.screen
+                change.action = phrase
+                let title = "Git birch-web @ abcdef12"
+                var sample = WorkEvidence.Snapshot([(title,change.observed)],investigate:{[("Screen data birch-web @ abcdef12","Sample seats")]})
+                sample.changes[title] = change
+                return sample
+            },turnID:UUID()))
+            try await settle(run)
+            XCTAssertEqual(run.spokenLine,accepted)
+            XCTAssertNil(run.investigation)
+            XCTAssertEqual(run.requests.count,2)
+        }
+    }
+
     func testShowChangeOpensAndClosesAtPanelWidth() async throws {
         _ = NSApplication.shared
         let host = NSHostingView(rootView:MatchedChange(change:screen).frame(width:Workspace.panelWidth - 48))

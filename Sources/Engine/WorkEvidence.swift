@@ -58,6 +58,7 @@ public enum WorkEvidence {
         public let observed: String
         public let context: String
         public let reference: String
+        public internal(set) var action: String? = nil
     }
 
     public struct Snapshot {
@@ -283,8 +284,9 @@ public enum WorkEvidence {
                 let delta = selected?.detail ?? ""
                 let title = "Git \(change.name) @ \(change.sha.prefix(8))"
                 if let proof = selected?.proof { screenChanges[title] = proof }
-                result.append((title,
-                               "\(change.date) author match \(matched) changed UI files including \(paths).\(delta) Sample only. Effort unknown."))
+                // Keep the local filename in Show change. Its wording can imply an edit the patch never made.
+                let location = selected?.proof == nil ? " changed UI files including \(paths)." : "."
+                result.append((title,"\(change.date) author match \(matched)\(location)\(delta) Sample only. Effort unknown."))
             }
             var focus = sample.first { $0.responsePath.map($0.added.contains) == true } ?? first
             if let file = deltas[focus.sha]?.file {
@@ -301,9 +303,11 @@ public enum WorkEvidence {
             var line: Int?
             var screen: String?
             var trail: [String] = []
+            var action: String?
 
             var text: String {
-                (screen.map { " Screen title: \($0)." } ?? "") + observed + context
+                let phrase = action.map { " Action phrase: \($0)." } ?? ""
+                return (screen.map { " Screen title: \($0)." + phrase } ?? "") + observed + context
             }
         }
 
@@ -367,7 +371,7 @@ public enum WorkEvidence {
                     proof = ScreenChange(screen:title,trail:best.edit.trail,
                         observed:best.edit.observed.trimmingCharacters(in:.whitespaces),
                         context:best.edit.context.trimmingCharacters(in:.whitespaces),
-                        reference:"\(change.name) @ \(change.sha.prefix(8)) · \(best.path)" + location)
+                        reference:"\(change.name) @ \(change.sha.prefix(8)) · \(best.path)" + location,action:best.edit.action)
                 }
                 result[change.sha] = (best?.path,(best?.edit.text ?? "") + response,proof)
             }
@@ -475,7 +479,8 @@ public enum WorkEvidence {
                 let inputs = context[list.1]?.sorted().joined(separator:" and ")
                 let prior = inputs.map { " The screen already used \($0) before this change." } ?? ""
                 return Edit(priority:1,observed:" The screen reuses the existing list\(subject) while its input stays the same.",
-                            context:prior,line:newLists[change],screen:label?.title,trail:label?.trail ?? [])
+                            context:prior,line:newLists[change],screen:label?.title,trail:label?.trail ?? [],
+                            action:"reusing the existing list\(subject)")
             }
             guard before != after else { return nil }
             let removed = before.subtracting(after).sorted().prefix(2)
