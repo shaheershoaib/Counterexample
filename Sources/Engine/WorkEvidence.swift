@@ -94,17 +94,24 @@ public enum WorkEvidence {
             let start = DispatchTime.now()
             var lookup = Lookup(root:root,live:live,deadline:live ? start + .milliseconds(1200) : .now() + .seconds(3))
             if live, index?.root == root { lookup.index = index }
-            let docs = lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
+            let docs = await lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
             let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
             if Task.isCancelled { return Snapshot([]) }
             if !lookup.active {
-                return Snapshot(docs,limitation:docs.isEmpty ? "Git lookup timed out before a match could be verified." : "Git lookup reached its time limit. Showing verified matches only.",canRetry:true)
+                let verified = live ? [] : docs
+                return Snapshot(verified,limitation:verified.isEmpty ? "Git lookup timed out before a match could be verified." : "Git lookup reached its time limit. Showing verified matches only.",canRetry:true)
             }
             var result = Snapshot(docs,limitation:lookup.limitation)
             result.usedIndex = lookup.usedIndex
             result.changes = lookup.screenChanges
-            if live, let change = lookup.matched, let head = lookup.revision(change.name) {
+            if live, let change = lookup.matched {
+                guard let head = lookup.heads[change.name],
+                      !lookup.trusted([change.name],catalog:repositories,families:[]).isEmpty,
+                      lookup.revision(change.name) == head else {
+                    if Task.isCancelled { return Snapshot([]) }
+                    return Snapshot([],limitation:"Git history could not be verified. Try again.",canRetry:true)
+                }
                 let names = lookup.scope
                 result.investigate = {
                     let task = Task.detached(priority:.utility) {
@@ -153,6 +160,7 @@ public enum WorkEvidence {
 
         var screenChanges: [String:ScreenChange] = [:]
         var matched: Change?
+        var heads: [String:String] = [:]
         var scope: [String] = []
         var index: Index?
         var usedIndex = false
@@ -190,17 +198,46 @@ public enum WorkEvidence {
                     "--format=%x00%H",head,"--"])
         }
 
-        mutating func inventory(_ name: String, pathsOnly: Bool) -> String? {
-            if let entry = index?.entries[name], revision(name) == entry.head,
-               let value = pathsOnly ? entry.paths : entry.authors {
+        // Keep the shared deadline. A missing repository could hide a competing match.
+        func authorInventories(_ names: [String]) async -> [String:Entry]? {
+            await withTaskGroup(of:(String,Entry)?.self) { group in
+                var pending = names.makeIterator(), result = [String:Entry]()
+                func enqueue(_ name: String) {
+                    group.addTask {
+                        guard let head = revision(name) else { return nil }
+                        if let entry = index?.entries[name], entry.head == head { return (name,entry) }
+                        guard let log = authors(name,at:head) else { return nil }
+                        return (name,Entry(head:head,authors:log,paths:nil))
+                    }
+                }
+                for _ in 0..<3 {
+                    if let name = pending.next() { enqueue(name) }
+                }
+                for await item in group {
+                    guard active, let (name,entry) = item else {
+                        group.cancelAll()
+                        return nil
+                    }
+                    result[name] = entry
+                    if let name = pending.next() { enqueue(name) }
+                }
+                return result
+            }
+        }
+
+        mutating func pathInventory(_ name: String) -> String? {
+            guard live else { return paths(name,at:"refs/remotes/origin/HEAD") }
+            guard let head = heads[name] ?? revision(name) else { return nil }
+            heads[name] = head
+            if let entry = index?.entries[name], entry.head == head, let value = entry.paths {
                 usedIndex = true
                 return value
             }
-            return pathsOnly ? paths(name,at:"refs/remotes/origin/HEAD") : authors(name,at:"refs/remotes/origin/HEAD")
+            return paths(name,at:head)
         }
 
         var limitation: String?
-        mutating func evidence(_ input: String, project: String?, catalog: [String]) -> [(String,String)] {
+        mutating func evidence(_ input: String, project: String?, catalog: [String]) async -> [(String,String)] {
             guard active, root.isFileURL else { return [] }
             let words = Set(input.lowercased().split { !$0.isLetter }.map(String.init))
             let uiWork = !words.isDisjoint(with:["ui","ux","frontend","interface","prototype","mockup","layout","screen","screens","design","css"]) ||
@@ -227,8 +264,18 @@ public enum WorkEvidence {
             let candidates = names.filter { name in project.map { $0.lowercased() == name.lowercased() } ?? true }
             limitation = "Repository history was unavailable. No work was attributed."
             var changes: [Change] = []
+            let histories = live && uiWork ? await authorInventories(candidates) : nil
             for name in candidates where uiWork {
-                guard let log = inventory(name,pathsOnly:false) else { return [] }
+                let log: String
+                if live {
+                    guard let entry = histories?[name] else { return [] }
+                    heads[name] = entry.head
+                    if index?.entries[name]?.head == entry.head { usedIndex = true }
+                    log = entry.authors
+                } else {
+                    guard let rows = authors(name,at:"refs/remotes/origin/HEAD") else { return [] }
+                    log = rows
+                }
                 var matches = 0
                 for row in log.split(separator:"\n") {
                     let fields = row.split(separator:"\t").map(String.init)
@@ -519,7 +566,7 @@ public enum WorkEvidence {
         private mutating func matchingChange(in names: [String], features: Set<String>) -> [(String,String)] {
             var matches: [(Change,Set<String>)] = []
             for name in names {
-                guard let history = inventory(name,pathsOnly:true) else { return [] }
+                guard let history = pathInventory(name) else { return [] }
                 for entry in history.split(separator:"\0") {
                     let lines = entry.split(separator:"\n")
                     guard let sha = lines.first, sha.wholeMatch(of:#/[a-f0-9]{40}/#) != nil else { return [] }

@@ -355,6 +355,18 @@ final class ReviewRun: ObservableObject {
         var primaryActions: [String:String] = [:]
         var byScreenSource: [String:WorkEvidence.ScreenChange] = [:]
 
+        // A linked read can arrive on either side of the first review's deadline.
+        func screenEvidence(_ facts: [(String,String)], after count: Int) -> (record: String, guidance: String, change: WorkEvidence.ScreenChange)? {
+            guard facts.count == 1, let (title,detail) = facts.first,
+                  let change = byScreenSource[title], detail.hasPrefix("Existing screen query links to GET ") else { return nil }
+            let label = "[R\(count + 1)]"
+            let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
+            let guidance = """
+            For estimates say what we already had. Only mention a prototype or plan if identified. In the opening name the new or changed endpoint and its job if documented. For readiness use the action's outcome. For the example prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
+            """
+            return (record,guidance,change)
+        }
+
         func validate(_ line: String?, reason: String) throws {
             guard let line else { return }
             for (label,action) in primaryActions where reason.contains(label) {
@@ -380,11 +392,13 @@ final class ReviewRun: ObservableObject {
                                settings: ReviewSettings, provider: ModelReview.Provider, model: String,
                                key: String) async throws -> LiveExample? {
         let prefix = git ? "R" : "D"
-        let evidence = facts.prefix(3).enumerated().map { i,fact in
+        let screen = git ? changes.screenEvidence(facts,after:count) : nil
+        let evidence = screen.map { [$0.record] } ?? facts.prefix(3).enumerated().map { i,fact in
             "[\(prefix)\(count+i+1)] \(fact.0) · \(fact.1)"
         }
         let labels = Set(evidence.indices.map { "[\(prefix)\(count+$0+1)]" })
-        let prompt = ModelReview.examplePrompt(context:context,evidence:evidence,structured:provider == .apple)
+        let prompt = (screen.map { $0.guidance + "\n" } ?? "") +
+            ModelReview.examplePrompt(context:context,evidence:evidence,structured:provider == .apple)
         guard prompt.count <= 8000, ModelReview.shareable(prompt), !settings.containsKey(in:prompt) else { return nil }
         try Task.checkCancellation()
         additionalSource = evidence.first
@@ -514,14 +528,9 @@ final class ReviewRun: ObservableObject {
                     let facts = await iterator.next()
                     timeout.cancel()
                     try check()
-                    if let facts, facts.count == 1, let (title,detail) = facts.first,
-                       let change = changes.byScreenSource[title], material.currentSources(),
-                       detail.hasPrefix("Existing screen query links to GET ") {
+                    if let facts, material.currentSources(),
+                       let (record,guidance,change) = changes.screenEvidence(facts,after:sources.count) {
                         let label = "[R\(sources.count + 1)]"
-                        let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
-                        let guidance = """
-                        For an estimate, acknowledge the quick change and say what the prototype did for us. In a separate sentence, name the work the plan calls for, including what a new or changed endpoint would do if documented. Never infer deployment. For readiness, lead with the observed outcome of the exact action. For the example, prefer an unresolved decision and the specific shortcut that hides it. Give a different fact from the opening. Cite \(label) for the screen and plan. Cite any control separately. The edit is already shown below the example. Cite its label only if you repeat its exact Action phrase.
-                        """
                         if ModelReview.shareable(record), !settings.containsKey(in:record),
                            preview.count + record.count + guidance.count + 2 <= 8000 {
                             if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }

@@ -83,9 +83,11 @@ final class InvestigationFlowTests: XCTestCase {
                 XCTAssertEqual(prompts.count,1)
                 XCTAssertTrue(prompts.first?.contains("[R2] \(trace) · \(detail)") == true)
                 XCTAssertTrue(run.sources.last?.contains("Screen: Seat availability. It already received a count of available seats.") == true)
-                XCTAssertTrue(prompts.first?.contains("Cite [R2] for the screen and plan") == true)
+                XCTAssertTrue(prompts.first?.contains("Cite [R2] for the screen and any documented plan") == true)
                 XCTAssertTrue(prompts.first?.contains("prefer an unresolved decision") == true)
                 XCTAssertTrue(prompts.first?.contains("different fact from the opening") == true)
+                XCTAssertTrue(prompts.first?.contains("In the opening name the new or changed endpoint and its job if documented") == true)
+                XCTAssertFalse(prompts.first?.contains("for real") == true)
                 XCTAssertEqual(run.sources.count,2)
                 if kind == "no contract change" {
                     XCTAssertTrue(run.quiet)
@@ -161,7 +163,11 @@ final class InvestigationFlowTests: XCTestCase {
         let follow = "Screen data birch-web @ abcdef12"
         let source = "Git birch-web @ abcdef12"
         run.perform = { _,_,_,prompt in
-            "SAY: \(line)\n" + (prompt.contains("[R2]") ? reason : "The seat list was already available [R1].")
+            let late = prompt.contains("[R2]")
+            XCTAssertEqual(prompt.contains("Cite [R2] for the screen and any documented plan"),late)
+            XCTAssertFalse(prompt.contains("what the prototype already gave us"))
+            XCTAssertEqual(prompt.contains("Screen: Seat availability. It already received a count of available seats."),late)
+            return "SAY: \(line)\n" + (late ? reason : "The seat list was already available [R1].")
         }
         run.advise(desk.models,preview:"We can ship every change this quickly.",material:ReviewMaterial(work:{
             var snapshot = WorkEvidence.Snapshot([(source,"A seat list.")],investigate:{

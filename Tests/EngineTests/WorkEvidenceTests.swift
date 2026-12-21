@@ -277,6 +277,50 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertFalse(text.contains("in memory"))
     }
 
+    func testLiveRequiresTheEntireAuthorInventoryEvenAfterAnEarlyMatch() async throws {
+        let file = "demo/orders/list.tsx", original = "<h1>Order Dashboard</h1>\nconst rows = data?.orders ?? [];"
+        let first = try fixture(repos[0],files:[file:original],author:"Jamie Blue")
+        let update = original.replacing("data?.orders ?? []",with:"useMemo(() => data?.orders ?? [], [data])")
+        try update.write(to:first.appendingPathComponent(file),atomically:true,encoding:.utf8)
+        try git(first,"-c","user.name=Sam Green","-c","user.email=s@example.invalid","commit","-qam","reuse")
+        try git(first,"update-ref","refs/remotes/origin/main","HEAD")
+        for name in repos[1...2] { try fixture(name,files:["notes.md":""],author:"Jamie Blue") }
+        let last = try fixture(repos[3],files:["demo/bookings.tsx":""],author:"Jamie Blue")
+        let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+        func read(_ index: WorkEvidence.Index?) async -> WorkEvidence.Snapshot {
+            await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true,index:index)
+        }
+        let cold = await read(nil), warm = await read(index)
+        XCTAssertEqual(cold.changes.values.first?.screen,"Order Dashboard")
+        XCTAssertTrue(warm.usedIndex)
+        XCTAssertEqual(warm.changes,cold.changes)
+        XCTAssertTrue(warm.records.elementsEqual(cold.records,by:==))
+        let task = Task { await read(index) }
+        task.cancel()
+        let cancelled = await task.value
+        XCTAssertTrue(cancelled.records.isEmpty)
+        XCTAssertNil(cancelled.investigate)
+
+        try git(last,"update-ref","-d","refs/remotes/origin/main")
+        let unavailable = await read(index)
+        XCTAssertTrue(unavailable.records.isEmpty)
+        XCTAssertNil(unavailable.investigate)
+
+        // A tree can return a successful empty log. It cannot prove a lack of competing authors.
+        try git(last,"update-ref","refs/remotes/origin/main","HEAD^{tree}")
+        for prepared in [nil,index] {
+            let incomplete = await read(prepared)
+            XCTAssertTrue(incomplete.records.isEmpty)
+            XCTAssertNil(incomplete.investigate)
+        }
+        try "<input />".write(to:last.appendingPathComponent("demo/bookings.tsx"),atomically:true,encoding:.utf8)
+        try git(last,"-c","user.name=Sam Grey","-c","user.email=s@example.invalid","commit","-qam","edit")
+        try git(last,"update-ref","refs/remotes/origin/main","HEAD")
+        let ambiguous = await read(index)
+        XCTAssertTrue(ambiguous.records.isEmpty)
+        XCTAssertTrue(ambiguous.limitation?.contains("More than one") == true)
+    }
+
     func testPreparedHistoryIsBoundToTheApprovedOriginAndHead() async throws {
         let repo = try fixture(repos[0],files:["views/reservations/calendar.tsx":"old"])
         let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)

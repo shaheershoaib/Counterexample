@@ -2,6 +2,27 @@ import XCTest
 @testable import Engine
 
 final class ModelReviewTests: XCTestCase {
+    func testLiveUsesOneShortDecisionAndOneDistinctFactInBothFormats() {
+        let claim = "We processed every application we received, so everyone got a place."
+        for structured in [false,true] {
+            let first = ModelReview.preview(claim:claim,evidence:[],live:true,structured:structured)
+            let next = ModelReview.examplePrompt(context:first,
+                evidence:["[D1] Processing includes rejections."],structured:structured)
+            for prompt in [first,next] {
+                XCTAssertLessThan(prompt.count,2150)
+                XCTAssertEqual(prompt.components(separatedBy:claim).count,2)
+                XCTAssertEqual(prompt.components(separatedBy:"speaker's conclusion").count,2)
+                XCTAssertTrue(prompt.contains("Don't claim to know what the timing excludes"))
+                XCTAssertTrue(prompt.contains("Do not call records fake"))
+                XCTAssertTrue(prompt.contains("one breath"))
+                XCTAssertTrue(prompt.contains("Lead with a direct exception"))
+                XCTAssertTrue(prompt.contains("Never assume another project lacks it"))
+            }
+            XCTAssertFalse(next.contains("Use PASS when silent"))
+            XCTAssertFalse(next.contains("WHY:"))
+        }
+    }
+
     func testBothLiveOpenersRequireTheDistinctionBeforeTheProof() {
         for structured in [false,true] {
             let first = ModelReview.preview(claim:"Every venue should be quick to set up.",
