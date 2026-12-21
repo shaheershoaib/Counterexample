@@ -102,13 +102,17 @@ struct Workspace: View {
             Button("End current session and switch",role:.destructive) { desk.openDetectedCall() }
             Button("Keep current session",role:.cancel) { desk.dismissPrompt() }
         } message: {
-            Text("Saved meetings stay in Memory. Unsaved text and drafts will be cleared. You can choose whether to listen next.")
+            Text(desk.waitingToSave ? "Save this meeting from Memory before quitting. Your draft will be cleared." : "Saved meetings stay in Memory. Unsaved text and drafts will be cleared. You can choose whether to listen next.")
         }
         .confirmationDialog("End this meeting?",isPresented:$confirmReset,titleVisibility:.visible) {
             Button("End meeting",role:.destructive) { desk.reset() }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text(desk.retaining && desk.historyError.isEmpty ? "Listening will stop. Saved meetings stay in Memory until you delete them." : "Listening will stop. Unsaved text and questions will be cleared.")
+            if desk.waitingToSave {
+                Text("Listening will stop. Save this meeting from Memory before quitting. Your draft will be cleared.")
+            } else {
+                Text(desk.currentSaved ? "Listening will stop. Saved meetings stay in Memory until you delete them." : "Listening will stop. Unsaved text and questions will be cleared.")
+            }
         }
         .animation(reduceMotion ? nil : .easeOut(duration:0.18),value:desk.expanded)
         .fixedSize(horizontal:false,vertical:true)
@@ -195,7 +199,7 @@ struct Workspace: View {
                     Upcoming(desk:desk)
                 }
                 if !desk.feedback.isEmpty { Text(desk.feedback).font(.callout).foregroundStyle(.secondary) }
-                if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
+                MemoryAccessRow(desk:desk)
                 if let problem = audio.problem { Text(problem).foregroundStyle(.red) }
             }.padding(24).frame(maxWidth:.infinity,alignment:.leading)
             Divider()
@@ -314,10 +318,10 @@ private struct MeetingBar: View {
                     desk.contextNote + " · " + String(desk.sourceNames.count) + (desk.sourceNames.count == 1 ? " source" : " sources"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if !desk.historyError.isEmpty { Text(desk.historyError).font(.callout).foregroundStyle(.red) }
+            if desk.retaining || desk.pendingCount > 0 { MemoryAccessRow(desk:desk) }
             if desk.meeting.turns.isEmpty {
-                Toggle("Save in Memory on this Mac",isOn:$desk.retaining).font(.callout)
-            } else if !desk.retaining || desk.historyError.isEmpty {
+                Toggle(desk.waitingForMemory ? "Save when Memory unlocks" : "Save in Memory on this Mac",isOn:$desk.retaining).font(.callout)
+            } else if !desk.retaining || desk.currentSaved {
                 Label(desk.retaining ? "Saving to Memory" : "Memory off for this meeting",
                       systemImage:desk.retaining ? "lock" : "eye.slash").font(.callout).foregroundStyle(.secondary)
             }
@@ -395,9 +399,9 @@ private struct Focus: View {
             }
             if desk.ended {
                 Text("Meeting ended").font(.readingTitle)
-                if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
-                if !desk.meeting.turns.isEmpty {
-                    Text(desk.records.contains { $0.id == desk.current.id }
+                if desk.retaining || desk.pendingCount > 0 { MemoryAccessRow(desk:desk) }
+                if !desk.meeting.turns.isEmpty && !desk.waitingToSave {
+                    Text(desk.currentSaved
                          ? "Saved in Memory on this Mac." : "This conversation will clear when you choose Done.")
                         .foregroundStyle(.secondary)
                 }

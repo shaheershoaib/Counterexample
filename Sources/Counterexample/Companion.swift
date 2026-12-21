@@ -46,7 +46,7 @@ extension Desk {
             recallEnabled = scope != nil && !ended
             updateRecall()
             checkpoint()
-        } else if var record = records.first(where:{ $0.id == id }) {
+        } else if var record = editableRecord(id) {
             record.project = scope
             if write(record) { updateRecall() }
         }
@@ -205,7 +205,7 @@ extension Desk {
         client = nil
         ended = true
         cancelLookups()
-        feedback = retaining && !current.turns.isEmpty && historyError.isEmpty ? "Call ended. Open Memory to review it." : "Call ended."
+        feedback = currentSaved ? "Call ended. Open Memory to review it." : "Call ended."
     }
 
     func cancelLookups() {

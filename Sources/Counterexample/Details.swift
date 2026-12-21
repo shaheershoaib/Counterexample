@@ -91,7 +91,9 @@ struct EntrySheet: View {
                     ForEach(AudioSource.allCases, id: \.self) { input in Text(input.rawValue) }
                 }.pickerStyle(.segmented).labelsHidden()
                 Text(desk.input.instructions)
-                Toggle("Save transcript, challenges and evidence in Memory",isOn:$desk.retaining).disabled(!desk.meeting.turns.isEmpty)
+                Toggle(desk.waitingForMemory ? "Save when Memory unlocks" : "Save transcript, challenges and evidence in Memory",
+                       isOn:$desk.retaining).disabled(!desk.meeting.turns.isEmpty)
+                if desk.retaining { MemoryAccessRow(desk:desk) }
                 Text("Get everyone’s consent before starting. Share only the demo window so your questions stay private.").fontWeight(.medium)
                 Text("US English · On-device speech recognition · No audio files saved").font(.caption).foregroundStyle(.secondary)
             case .project:

@@ -1,6 +1,42 @@
 import SwiftUI
 import Engine
 
+struct MemoryAccessRow: View {
+    @ObservedObject var desk: Desk
+
+    var body: some View {
+        if desk.waitingForMemory {
+            HStack(spacing:10) {
+                if desk.memoryState == .opening {
+                    ProgressView().controlSize(.small)
+                    Text("Opening Memory…")
+                } else {
+                    Image(systemName:"lock")
+                    Text(desk.historyError.isEmpty ? "Memory is locked." : desk.historyError)
+                }
+                if desk.pendingCount > 0 {
+                    Text("\(desk.pendingCount) unsaved. Unlock before quitting.").foregroundStyle(.secondary)
+                }
+                Spacer(minLength:0)
+                if desk.memoryState == .locked {
+                    Button("Unlock Memory") { desk.unlockMemory() }
+                        .buttonStyle(.borderless).font(.callout.weight(.semibold))
+                        .fixedSize().help("Allow Keychain access to open and save meetings on this Mac")
+                }
+            }.font(.callout).fixedSize(horizontal:false,vertical:true)
+        } else if desk.pendingCount > 0 {
+            HStack {
+                Text("\(desk.pendingCount) unsaved. Check disk space and retry before quitting.")
+                Spacer(minLength:0)
+                Button("Retry save") { desk.retryPendingSaves() }
+                    .buttonStyle(.borderless).fontWeight(.semibold).fixedSize()
+            }.font(.callout)
+        } else if !desk.historyError.isEmpty {
+            Text(desk.historyError).font(.callout).foregroundStyle(.red)
+        }
+    }
+}
+
 struct HistoryView: View {
     @ObservedObject var desk: Desk
     @State private var query = ""
@@ -10,7 +46,7 @@ struct HistoryView: View {
         let matches = desk.records.filter { $0.contains(query,in:desk.records) }
         let selected = matches.first(where:{ $0.id == desk.memoryID }) ?? matches.first
         VStack(alignment:.leading,spacing:0) {
-            if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red).padding() }
+            if desk.waitingForMemory || desk.pendingCount > 0 || !desk.historyError.isEmpty { MemoryAccessRow(desk:desk).padding() }
             HStack(alignment:.top,spacing:0) {
                 VStack(alignment:.leading,spacing:14) {
                     Text("Meetings").font(.readingTitle)
@@ -39,6 +75,9 @@ struct HistoryView: View {
                 Group {
                     if let record = selected {
                         ReviewDetail(desk:desk,record:record,query:query) { deleting = record }.id(record.id)
+                    } else if desk.waitingForMemory {
+                        ContentUnavailableView("Private on this Mac",systemImage:"lock",
+                            description:Text("Unlock Memory with Keychain to read saved meetings. Meetings waiting to save are cleared if you quit first."))
                     } else {
                         ContentUnavailableView(query.isEmpty ? "No meetings saved" : "No matching meetings",
                             systemImage:query.isEmpty ? "books.vertical" : "magnifyingglass",

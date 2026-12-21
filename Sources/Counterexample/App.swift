@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 import ServiceManagement
+import Security
 import Engine
 
 @main
@@ -149,8 +150,15 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var subscriptions = Set<AnyCancellable>()
     private var monitor: Task<Void,Never>?
 
+    private static func buildID() -> Data? {
+        var code: SecCode?, executable: SecStaticCode?, info: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code,[],&executable) == errSecSuccess, let executable,
+              SecCodeCopySigningInformation(executable,[],&info) == errSecSuccess else { return nil }
+        return (info as? [String:Any])?[kSecCodeInfoUnique as String] as? Data
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        desk.openHistory(.local())
         NSApp.setActivationPolicy(.accessory)
         item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         if let button = item.button {
@@ -208,6 +216,7 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
         desk.check.shortcutAvailable = selectionService.register()
         update()
         monitor = Task { await desk.monitor() }
+        desk.startHistory(.local(),buildID:Self.buildID())
         let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "dev"
         if UserDefaults.standard.string(forKey:"lastIntroducedVersion") != version {
             UserDefaults.standard.set(version,forKey:"lastIntroducedVersion")
@@ -331,6 +340,7 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
+        desk.historyTask?.cancel()
         selectionService.unregister()
         monitor?.cancel()
         desk.stopAgenda()

@@ -1,10 +1,100 @@
 import XCTest
 import SwiftUI
 import CryptoKit
+import Security
 @testable import Engine
 @testable import Counterexample
 
 final class WorkspaceMemoryTests: XCTestCase {
+    @MainActor private func pressMemoryAction(_ desk: Desk) throws {
+        func buttons(_ view: NSView) -> [NSButton] {
+            view.subviews.compactMap { $0 as? NSButton } + view.subviews.flatMap(buttons)
+        }
+        let host = NSHostingView(rootView:MemoryAccessRow(desk:desk).frame(width:480))
+        let window = NSWindow(contentRect:NSRect(origin:.zero,size:host.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let action = try XCTUnwrap(buttons(host).first { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor })
+        action.performClick(nil)
+    }
+
+    @MainActor func testRetrySaveAfterUnlockPreservesQueueWithoutReopeningKeychain() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let key = SymmetricKey(size:.bits256), prior = Conversation()
+        let authenticated = HistoryStore(directory:root,key:key)
+        try authenticated.save(prior)
+        let desk = Desk(), archive = HistoryStore(directory:root)
+        var reads = 0
+        archive.readKey = { _ in
+            reads += 1
+            return (errSecSuccess,key.withUnsafeBytes { Data($0) })
+        }
+        desk.startHistory(archive,buildID:nil)
+        desk.hear("Retain this while locked.")
+        let queued = desk.current
+        desk.reset()
+        desk.retaining = false
+        desk.hear("Never archive this.")
+        let obstruction = root.appendingPathComponent(queued.id.uuidString + ".meeting")
+        try FileManager.default.createDirectory(at:obstruction,withIntermediateDirectories:false)
+        desk.unlockMemory()
+        await desk.historyTask?.value
+        XCTAssertEqual(desk.memoryState,.ready)
+        XCTAssertEqual(desk.pendingCount,1)
+        XCTAssertEqual(desk.records,[prior])
+        try FileManager.default.removeItem(at:obstruction)
+        try pressMemoryAction(desk)
+        XCTAssertEqual(reads,1)
+        XCTAssertEqual(desk.pendingCount,0)
+        XCTAssertFalse(desk.retaining)
+        let recovered = try authenticated.load()
+        XCTAssertEqual(recovered.count,2)
+        XCTAssertTrue(recovered.contains(prior))
+        XCTAssertTrue(recovered.contains(queued))
+    }
+
+    @MainActor func testOpeningViewsDoesNotRequestMemoryUntilButtonPress() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let desk = Desk(), archive = HistoryStore(directory:root)
+        let key = SymmetricKey(size:.bits256), prior = Conversation()
+        try HistoryStore(directory:root,key:key).save(prior)
+        var reads = 0
+        archive.readKey = { _ in
+            reads += 1
+            return reads == 1 ? (errSecUserCanceled,nil) : (errSecSuccess,key.withUnsafeBytes { Data($0) })
+        }
+        desk.startHistory(archive,buildID:nil)
+        desk.manual = true
+        desk.hear("Keep this meeting.")
+        desk.draft = "Keep this draft."
+        for surface in Desk.Surface.allCases {
+            desk.surface = surface
+            let size = NSHostingView(rootView:Workspace(desk:desk)).fittingSize
+            XCTAssertEqual(size.width,surface == .memory ? 844 : 536,accuracy:1)
+            XCTAssertLessThanOrEqual(size.height,740)
+        }
+        _ = NSHostingView(rootView:EntrySheet(desk:desk,kind:.listen)).fittingSize
+        XCTAssertEqual(reads,0)
+        try pressMemoryAction(desk)
+        await desk.historyTask?.value
+        XCTAssertEqual(desk.memoryState,.locked)
+        XCTAssertTrue(desk.records.isEmpty)
+        XCTAssertEqual(desk.pendingCount,1)
+        try pressMemoryAction(desk)
+        await desk.historyTask?.value
+        XCTAssertEqual(reads,2)
+        XCTAssertTrue(desk.records.contains(prior))
+        XCTAssertTrue(desk.currentSaved)
+        XCTAssertEqual(desk.pendingCount,0)
+        XCTAssertEqual(desk.surface,.memory)
+        XCTAssertEqual(desk.draft,"Keep this draft.")
+        XCTAssertNil(desk.audio.status)
+    }
+
     @MainActor func testTypedPreparedExplanationStaysInsideLive() async throws {
         _ = NSApplication.shared
         let desk = Desk(), run = desk.models.live

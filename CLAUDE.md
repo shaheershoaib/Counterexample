@@ -8,6 +8,8 @@ Personal macOS app by Shaheer Shoaib. The shaheershoaib/Counterexample repositor
 
 Performance CI reads the shared scale.pyz bundle (stored unchanged as .ci/performance/scale.py) and swift_scope.py from the PR base, or from the pinned bootstrap for the original base only. Run python3 -I .ci/performance/test_swift_scope.py for the scope tests. The Swift supplement runs only after a successful shared check without a report. It checks changed traversal, Git and Live review work using the bundled validator. Recheck scope when moving that code. A failed probe and an incorrect value both block. Inspect Swift test stderr and the first Git read time before changing the probe.
 
+Test Memory with synthetic keys only. A new build waits for Unlock Memory. Only the last successfully unlocked build can request a background read with interaction disabled. Check launch, cancellation, buffered meetings, disk retry, edits and deletion, and verify that an active private meeting stays out of the archive. Never approve a Keychain request in automation.
+
 Run swift test and ./build.sh. The local release is dist/Counterexample.app. Verify the speech bubble, practice call, a separate manual session and evidence clearing. Never start real audio in automated tests. Use synthetic fixtures. Connection checks are local opt-in. Read README.md for source boundaries and troubleshooting.
 
 Audio regressions use the three synthetic English voice fixtures documented in README.md. Run ./build.sh first to populate the verified speaker model in .build, then run SYNTHETIC_VOICES with swift test. Never commit model weights, transcripts, history keys or .meeting files. Use injected test keys under temporary directories. Keep the model notices in the release bundle.

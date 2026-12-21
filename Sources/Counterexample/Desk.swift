@@ -1,6 +1,7 @@
 import SwiftUI
 import Engine
 import UniformTypeIdentifiers
+import OSLog
 
 struct MeetingCountdown: Equatable {
     let event: Appointment
@@ -331,7 +332,21 @@ final class Desk: ObservableObject {
         surface = .memory
     }
     @Published var historyError = ""
-    var store: HistoryStore?
+    enum MemoryState { case inactive, locked, opening, ready }
+    @Published private(set) var memoryState = MemoryState.inactive
+    private static let memoryLog = Logger(subsystem:"local.counterexample.meetings",category:"memory")
+    private static let approvedBuild = "memoryUnlockedBuild"
+    private var memoryBuild: Data?
+    private var lockedStore: HistoryStore?
+    private var store: HistoryStore?
+    private(set) var historyTask: Task<Void,Never>?
+    @Published private var pendingMeetings: [Conversation] = []
+    var waitingForMemory: Bool { memoryState == .locked || memoryState == .opening }
+    var currentSaved: Bool { retaining && !current.turns.isEmpty && records.contains(current) }
+    var waitingToSave: Bool {
+        memoryState != .inactive && retaining && !example && !replaying && !current.turns.isEmpty && !currentSaved
+    }
+    var pendingCount: Int { pendingMeetings.count + (waitingToSave ? 1 : 0) }
     var recallEnabled = false
     private(set) var nextVoice = 1
     @Published var meeting = Meeting()
@@ -430,6 +445,7 @@ final class Desk: ObservableObject {
     func reset(sample: Bool = false, switching: Bool = false) {
         models.endMeeting()
         audio.stop()
+        if waitingToSave { pendingMeetings.append(current) }
         current = Conversation()
         manual = false
         excludedNotes = 0
@@ -629,24 +645,95 @@ final class Desk: ObservableObject {
         }
     }
 
+    func startHistory(_ archive: HistoryStore, buildID: Data?) {
+        guard memoryState == .inactive else { return }
+        lockedStore = archive
+        memoryBuild = buildID
+        memoryState = .locked
+        // The legacy Keychain may show an ACL prompt after an ad hoc update.
+        // This marker only suppresses lookups. Keychain still authorizes every read.
+        guard let buildID, !buildID.isEmpty, defaults?.data(forKey:Self.approvedBuild) == buildID else { return }
+        requestMemory(interactive:false)
+    }
+
+    func unlockMemory() { requestMemory(interactive:true) }
+
+    private func requestMemory(interactive: Bool) {
+        guard memoryState == .locked, let archive = lockedStore else { return }
+        memoryState = .opening
+        historyError = ""
+        historyTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority:.userInitiated) {
+                Result { try archive.unlock(interactive:interactive) }
+            }.value
+            guard !Task.isCancelled, let self, self.lockedStore === archive else { return }
+            self.historyTask = nil
+            switch result {
+            case .success(let records):
+                self.defaults?.set(self.memoryBuild,forKey:Self.approvedBuild)
+                self.installHistory(archive,records:records)
+                Self.memoryLog.debug("memory_open ready")
+            case .failure(let error):
+                self.defaults?.removeObject(forKey:Self.approvedBuild)
+                self.memoryState = .locked
+                switch error {
+                case HistoryStore.Failure.cancelled: self.historyError = "Unlock cancelled."
+                case HistoryStore.Failure.locked: self.historyError = "Memory is locked."
+                case HistoryStore.Failure.missingKey: self.historyError = "The original Memory key is missing."
+                case HistoryStore.Failure.invalidFile: self.historyError = "Saved meetings could not be read."
+                default: self.historyError = "Could not open Memory. Check Keychain and disk access."
+                }
+                Self.memoryLog.notice("memory_open unavailable")
+            }
+        }
+    }
+
+    // For stores whose key is already in memory. load() never accesses Keychain.
     func openHistory(_ archive: HistoryStore) {
+        guard memoryState == .inactive else { return }
+        do { try installHistory(archive,records:archive.load()) }
+        catch { historyError = "Saved meetings could not be read." }
+    }
+
+    private func installHistory(_ archive: HistoryStore, records: [Conversation]) {
+        self.records = records
+        lockedStore = nil
         store = archive
-        do {
-            records = try archive.load()
-            if archive.unreadable > 0 { historyError = "\(archive.unreadable) meetings couldn’t be opened." }
-        } catch { historyError = "Memory unavailable. Check Keychain access and reopen Counterexample." }
+        memoryState = .ready
+        retryPendingSaves()
+        if recallEnabled { updateRecall() }
+    }
+
+    func retryPendingSaves() {
+        guard let store else { return }
+        historyError = store.unreadable > 0 ? "\(store.unreadable) meetings couldn’t be opened." : ""
+        let pending = pendingMeetings
+        pendingMeetings = []
+        for record in pending where !write(record) { pendingMeetings.append(record) }
+        checkpoint()
+    }
+
+    // The saved copy can predate a failed checkpoint. Edit the latest snapshot.
+    func editableRecord(_ id: UUID) -> Conversation? {
+        pendingMeetings.first { $0.id == id } ?? records.first { $0.id == id }
     }
 
     @discardableResult
     func write(_ record: Conversation) -> Bool {
         guard let store else { return false }
+        let pending = pendingMeetings.firstIndex { $0.id == record.id }
         do {
             try store.save(record)
+            if let pending { pendingMeetings.remove(at:pending) }
+            if pendingMeetings.isEmpty && store.unreadable == 0 { historyError = "" }
             if let index = records.firstIndex(where:{ $0.id == record.id }) { records[index] = record }
             else { records.insert(record,at:0) }
             return true
         } catch {
-            historyError = "Couldn’t save meeting history. Check Keychain access and disk space."
+            if let pending { pendingMeetings[pending] = record }
+            historyError = "Couldn’t save meeting history. Check disk space and folder access."
+            Self.memoryLog.error("memory_save failed")
             return false
         }
     }
@@ -684,7 +771,7 @@ final class Desk: ObservableObject {
             current.names = meeting.names
             checkpoint()
             refresh()
-        } else if var record = records.first(where:{ $0.id == id }) {
+        } else if var record = editableRecord(id) {
             record.names[voice] = clean.isEmpty ? nil : clean
             if write(record) { updateRecall() }
         }
@@ -698,7 +785,7 @@ final class Desk: ObservableObject {
             if let i = current.turns.firstIndex(where:{ $0.id == turn }) { current.turns[i].voice = voice }
             checkpoint()
             refresh()
-        } else if var record = records.first(where:{ $0.id == id }),
+        } else if var record = editableRecord(id),
                   let i = record.turns.firstIndex(where:{ $0.id == turn }) {
             record.turns[i].voice = voice
             if write(record) { updateRecall() }
@@ -709,6 +796,8 @@ final class Desk: ObservableObject {
         guard let store else { return }
         do {
             try store.remove(id)
+            pendingMeetings.removeAll { $0.id == id }
+            if pendingMeetings.isEmpty && store.unreadable == 0 { historyError = "" }
             invalidateReviews()
             records.removeAll { $0.id == id }
             if id == current.id {

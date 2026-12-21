@@ -1,9 +1,142 @@
 import XCTest
 import CryptoKit
-import Engine
+import LocalAuthentication
+import Security
+@testable import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testQueuedSnapshotCannotRestoreADeletionOrReverseAnEdit() throws {
+        for operation in ["delete","rename","assign","move"] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let folder = root.appendingPathComponent("History"), held = root.appendingPathComponent("Held")
+            defer { try? FileManager.default.removeItem(at:root) }
+            let desk = Desk(), archive = HistoryStore(directory:folder,key:SymmetricKey(size:.bits256))
+            desk.openHistory(archive)
+            desk.hear("First turn.",speaker:.others,voice:1)
+            let id = desk.current.id, first = try XCTUnwrap(desk.current.turns.first)
+            XCTAssertTrue(desk.currentSaved)
+            try FileManager.default.moveItem(at:folder,to:held)
+            try Data().write(to:folder)
+            desk.hear("Unsaved turn.",speaker:.others,voice:2)
+            var expected = desk.current
+            desk.reset()
+            XCTAssertEqual(desk.pendingCount,1)
+            try FileManager.default.removeItem(at:folder)
+            try FileManager.default.moveItem(at:held,to:folder)
+            switch operation {
+            case "delete": desk.deleteMeeting(id)
+            case "rename":
+                desk.rename(id,voice:1,name:"Alex")
+                expected.names[1] = "Alex"
+            case "assign":
+                desk.assign(id,turn:first.id,voice:3)
+                expected.turns[0].voice = 3
+            default:
+                desk.move(id,to:"custom:demo")
+                expected.project = "custom:demo"
+            }
+            XCTAssertEqual(desk.pendingCount,0)
+            desk.retryPendingSaves()
+            XCTAssertEqual(try archive.load(),operation == "delete" ? [] : [expected])
+        }
+    }
+
+    @MainActor func testMemoryWaitsForConsentThenOnlyTriesSilentlyOnSameBuild() async throws {
+        let name = UUID().uuidString, build = Data([1,2,3])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name); try? FileManager.default.removeItem(at:root) }
+        let key = SymmetricKey(size:.bits256), prior = Conversation()
+        try HistoryStore(directory:root,key:key).save(prior)
+        let archive = HistoryStore(directory:root), desk = Desk(defaults:defaults)
+        var calls = 0
+        archive.readKey = { _ in
+            XCTAssertFalse(Thread.isMainThread)
+            calls += 1
+            return calls == 1 ? (errSecUserCanceled,nil) : (errSecSuccess,key.withUnsafeBytes { Data($0) })
+        }
+        desk.startHistory(archive,buildID:build)
+        XCTAssertEqual(desk.memoryState,.locked)
+        XCTAssertNil(desk.historyTask)
+        desk.unlockMemory()
+        desk.unlockMemory()
+        await desk.historyTask?.value
+        XCTAssertEqual(desk.historyError,"Unlock cancelled.")
+        desk.hear("Retained until unlock.")
+        desk.reset()
+        desk.retaining = false
+        desk.hear("Do not save this.")
+        desk.reset()
+        desk.hear("Active retained meeting.")
+        desk.draft = "Still typing"
+        XCTAssertEqual(calls,1)
+        XCTAssertTrue(desk.records.isEmpty)
+        desk.unlockMemory()
+        await desk.historyTask?.value
+        XCTAssertEqual(calls,2)
+        XCTAssertEqual(desk.memoryState,.ready)
+        XCTAssertTrue(desk.historyError.isEmpty)
+        XCTAssertEqual(desk.draft,"Still typing")
+        let records = try archive.load()
+        XCTAssertEqual(records.count,3)
+        XCTAssertTrue(records.contains(prior))
+        XCTAssertTrue(records.contains(desk.current))
+        XCTAssertTrue(records.contains { $0.matches("Retained until unlock") })
+        XCTAssertFalse(records.contains { $0.matches("Do not save") })
+
+        let denied = HistoryStore(directory:root)
+        denied.readKey = { query in
+            let context = query[kSecUseAuthenticationContext as String] as? LAContext
+            XCTAssertTrue(context?.interactionNotAllowed == true)
+            calls += 1
+            return (errSecInteractionNotAllowed,nil)
+        }
+        let changed = Desk(defaults:defaults)
+        changed.startHistory(denied,buildID:Data([4,5]))
+        XCTAssertNil(changed.historyTask)
+        let next = Desk(defaults:defaults)
+        next.startHistory(denied,buildID:build)
+        await next.historyTask?.value
+        XCTAssertEqual(next.memoryState,.locked)
+        next.hear("No extra prompts")
+        next.reset()
+        next.hear("Still no prompts")
+        let later = Desk(defaults:defaults)
+        later.startHistory(denied,buildID:build)
+        XCTAssertNil(later.historyTask)
+        XCTAssertEqual(calls,3)
+        XCTAssertEqual(try archive.load(),records)
+    }
+
+    @MainActor func testSlowMemoryUnlockKeepsLiveResponsiveAndSkipsMemoryOff() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let desk = Desk(), archive = HistoryStore(directory:root)
+        let started = expectation(description:"Synthetic Keychain pending"), resume = DispatchSemaphore(value:0)
+        archive.readKey = { _ in
+            started.fulfill()
+            XCTAssertEqual(resume.wait(timeout:.now() + 3),.success)
+            return (errSecSuccess,Data(count:32))
+        }
+        desk.startHistory(archive,buildID:nil)
+        desk.unlockMemory()
+        await fulfillment(of:[started],timeout:2)
+        XCTAssertEqual(desk.memoryState,.opening)
+        desk.manual = true
+        desk.retaining = false
+        desk.hear("Stay private.")
+        desk.draft = "Do not clear"
+        desk.unlockMemory()
+        resume.signal()
+        await desk.historyTask?.value
+        XCTAssertEqual(desk.memoryState,.ready)
+        XCTAssertFalse(desk.retaining)
+        XCTAssertEqual(desk.draft,"Do not clear")
+        XCTAssertEqual(desk.meeting.turns.last?.text,"Stay private.")
+        XCTAssertTrue(try archive.load().isEmpty)
+    }
+
     @MainActor func testOpenInvitePreservesCallStateAndRejectsRevocationOrExpiry() async throws {
         let desk = Desk(), end = Date()
         let invite = "https://www.google.com/calendar/event?eid=syntheticToken"
