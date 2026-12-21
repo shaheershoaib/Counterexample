@@ -22,12 +22,15 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("Name the verified setting"))
                 XCTAssertTrue(prompt.contains("without repeating the timing"))
                 XCTAssertTrue(prompt.contains("test the conclusion against earlier turns"))
+                XCTAssertTrue(prompt.contains("overall conclusion and why"))
                 XCTAssertTrue(prompt.contains("decisive fact or action in the opening"))
+                XCTAssertTrue(prompt.contains("what made the work smaller"))
+                XCTAssertTrue(prompt.contains("Reserve the named example for the reason"))
                 XCTAssertFalse(prompt.contains("acknowledge the quick part"))
             }
             XCTAssertFalse(next.contains("Use PASS when silent"))
             XCTAssertTrue(first.contains("question in the opening only"))
-            XCTAssertEqual(first.contains("fact, no questions"),!structured)
+            XCTAssertEqual(first.contains("example, no questions"),!structured)
             XCTAssertFalse(next.contains("WHY:"))
         }
     }
@@ -40,8 +43,8 @@ final class ModelReviewTests: XCTestCase {
                 evidence:["[D1] The room was already set up."],structured:structured)
             for prompt in [first,next] {
                 XCTAssertTrue(prompt.contains("speaker's conclusion"))
-                XCTAssertTrue(prompt.contains("what was already there"))
-                XCTAssertTrue(prompt.contains("specific task"))
+                XCTAssertTrue(prompt.contains("what the estimate covers"))
+                XCTAssertFalse(prompt.contains("one specific task"))
                 XCTAssertTrue(prompt.contains("moved one table"))
                 XCTAssertTrue(prompt.contains("Only copy brackets from supplied citation labels"))
                 XCTAssertTrue(prompt.contains("Action phrase verbatim in the reason"))

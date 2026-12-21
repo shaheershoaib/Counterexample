@@ -1,12 +1,192 @@
 import AVFoundation
+import ScreenCaptureKit
 import XCTest
 @testable import Counterexample
 
 final class ListeningTests: XCTestCase {
+    @MainActor private final class FakeCapture {
+        var authorization: AVAuthorizationStatus = .authorized
+        var allow = true
+        var inputRate = 48_000.0
+        var macError: Error?
+        var calls = [String]()
+        var active = Set<AudioSource>()
+
+        func inputs() -> Listening.Inputs {
+            Listening.Inputs(
+                microphoneStatus:{ self.calls.append("status"); return self.authorization },
+                requestMicrophone:{ self.calls.append("request"); return self.allow },
+                prepare:{ _,_ in self.calls.append("prepare") },
+                startMac:{ _ in
+                    self.calls.append("Mac")
+                    if let error = self.macError { throw error }
+                    self.active.insert(.system)
+                },
+                startMic:{ _ in
+                    self.calls.append("mic")
+                    _ = try Listening.tapFrames(rate:self.inputRate,channels:1)
+                    self.active.insert(.microphone)
+                },
+                stop:{ _ in self.active.removeAll() })
+        }
+    }
+
+    @MainActor func testBothUsesOneAuthorizedMicAndOneMacStream() async throws {
+        let fake = FakeCapture(), desk = Desk()
+        desk.audio.inputs = fake.inputs()
+        desk.holdContext = true
+        desk.retaining = false
+        desk.routeAudio(.both)
+        let start = desk.audio.start(.both)
+        desk.audio.start(.both)
+        await start?.value
+        XCTAssertEqual(fake.calls,["status","prepare","Mac","mic"])
+        XCTAssertEqual(fake.active,[.microphone,.system])
+        XCTAssertEqual(desk.audio.status,"Both")
+        let mic = desk.audio.receiver(.both,source:.microphone)
+        let mac = desk.audio.receiver(.both,source:.system)
+        mic("Friday",true,nil)
+        mac("Monday",true,nil)
+        desk.audio.stop()
+        mac("After stopping",true,nil)
+        XCTAssertEqual(desk.meeting.history,["Friday","Monday"])
+        XCTAssertEqual(desk.meeting.turns.map(\.speaker),[.you,.others])
+        XCTAssertTrue(fake.active.isEmpty)
+    }
+
+    @MainActor func testBothWithholdsTurnsUntilAllInputsStart() async throws {
+        let fake = FakeCapture(), desk = Desk()
+        desk.holdContext = true
+        desk.retaining = false
+        let listener = desk.audio
+        listener.inputs = fake.inputs()
+        var mac: ((String,Bool,Int?) -> Void)?
+        listener.inputs.startMac = { audio in
+            fake.active.insert(.system)
+            mac = audio.receiver(.both,source:.system)
+            mac?("Early final",true,nil)
+            mac?("Early partial",false,nil)
+            XCTAssertTrue(audio.partial.isEmpty)
+        }
+        listener.inputs.startMic = { audio in
+            let mic = audio.receiver(.both,source:.microphone)
+            mic("Mic starting",true,nil)
+            mic("Mic partial",false,nil)
+            XCTAssertTrue(audio.partial.isEmpty)
+            throw NSError(domain:"Test",code:1)
+        }
+        desk.routeAudio(.both)
+        await listener.start(.both)?.value
+        XCTAssertTrue(fake.active.isEmpty)
+        XCTAssertNil(listener.status)
+        XCTAssertTrue(desk.meeting.turns.isEmpty)
+        let stale = mac
+        listener.inputs.startMic = fake.inputs().startMic
+        desk.routeAudio(.both)
+        await listener.start(.both)?.value
+        stale?("Stale final",true,nil)
+        mac?("After startup",true,nil)
+        listener.stop()
+        XCTAssertEqual(desk.meeting.history,["After startup"])
+    }
+
+    @MainActor func testMicConsentRequestedOnlyWhenUndecidedAndNeeded() async throws {
+        for status in [AVAuthorizationStatus.denied,.restricted,.notDetermined] {
+            let fake = FakeCapture(), listener = Listening()
+            fake.authorization = status
+            fake.allow = false
+            listener.inputs = fake.inputs()
+            await listener.start(.both)?.value
+            XCTAssertEqual(fake.calls,status == .notDetermined ? ["status","request"] : ["status"])
+            XCTAssertNil(listener.status)
+            XCTAssertTrue(fake.active.isEmpty)
+            XCTAssertTrue(listener.problem?.localizedCaseInsensitiveContains("microphone") == true)
+            fake.calls.removeAll()
+            await listener.start(.system)?.value
+            XCTAssertEqual(fake.calls,["prepare","Mac"])
+            XCTAssertEqual(fake.active,[.system])
+            XCTAssertNil(listener.problem)
+            listener.stop()
+        }
+        let fake = FakeCapture(), listener = Listening()
+        fake.authorization = .notDetermined
+        listener.inputs = fake.inputs()
+        await listener.start(.microphone)?.value
+        XCTAssertEqual(fake.calls,["status","request","prepare","mic"])
+        XCTAssertEqual(fake.active,[.microphone])
+        listener.stop()
+    }
+
+    @MainActor func testUnusableInputAndSystemFailuresUnwindBeforeRetry() async throws {
+        let fake = FakeCapture(), listener = Listening()
+        listener.inputs = fake.inputs()
+        fake.inputRate = 0
+        await listener.start(.both)?.value
+        XCTAssertNil(listener.status)
+        XCTAssertTrue(fake.active.isEmpty)
+        XCTAssertTrue(listener.problem?.contains("Sound") == true)
+        XCTAssertThrowsError(try Listening.tapFrames(rate:48000,channels:0))
+        XCTAssertThrowsError(try Listening.tapFrames(rate:.infinity,channels:1))
+        XCTAssertEqual(try Listening.tapFrames(rate:48000,channels:1),4800)
+        XCTAssertEqual(try Listening.tapFrames(rate:44100,channels:2),4410)
+        XCTAssertEqual(try Listening.tapFrames(rate:16000,channels:1),1600)
+        fake.inputRate = 48_000
+        for code in [SCStreamError.Code.userDeclined,.failedToStartAudioCapture] {
+            fake.calls.removeAll()
+            fake.macError = NSError(domain:SCStreamErrorDomain,code:code.rawValue)
+            await listener.start(.both)?.value
+            XCTAssertEqual(fake.calls,["status","prepare","Mac"])
+            XCTAssertNil(listener.status)
+            XCTAssertTrue(fake.active.isEmpty)
+            XCTAssertEqual(listener.problem?.contains("Recording"),code == .userDeclined)
+        }
+        fake.macError = nil
+        await listener.start(.both)?.value
+        XCTAssertEqual(fake.active,[.system,.microphone])
+        XCTAssertNil(listener.problem)
+        listener.stop()
+    }
+
+    @MainActor func testStopDuringConsentCannotStartEitherCapture() async throws {
+        let fake = FakeCapture(), listener = Listening()
+        listener.inputs = fake.inputs()
+        fake.authorization = .notDetermined
+        var waiting: CheckedContinuation<Bool,Never>?
+        listener.inputs.requestMicrophone = { await withCheckedContinuation { waiting = $0 } }
+        let request = listener.start(.both)
+        for _ in 0..<50 where waiting == nil { await Task.yield() }
+        listener.stop()
+        try XCTUnwrap(waiting).resume(returning:true)
+        await request?.value
+        XCTAssertEqual(fake.calls,["status"])
+        XCTAssertTrue(fake.active.isEmpty)
+        XCTAssertNil(listener.status)
+        XCTAssertNil(listener.problem)
+    }
+
+    @MainActor func testLateMacStartCannotAddAMicOrInterruptARetry() async throws {
+        let fake = FakeCapture(), listener = Listening()
+        listener.inputs = fake.inputs()
+        var waiting: CheckedContinuation<Void,Never>?
+        listener.inputs.startMac = { _ in await withCheckedContinuation { waiting = $0 } }
+        let first = listener.start(.both)
+        for _ in 0..<50 where waiting == nil { await Task.yield() }
+        listener.stop()
+        listener.inputs = fake.inputs()
+        await listener.start(.system)?.value
+        try XCTUnwrap(waiting).resume()
+        await first?.value
+        XCTAssertEqual(listener.status,"Mac audio")
+        XCTAssertEqual(fake.active,[.system])
+        XCTAssertNil(listener.problem)
+        listener.stop()
+    }
+
     @MainActor func testCaptureWiringAndStop() {
         let desk = Desk()
         let config = desk.audio.configuration(.both)
-        XCTAssertTrue(config.capturesAudio && config.captureMicrophone)
+        XCTAssertTrue(config.capturesAudio)
+        XCTAssertFalse(config.captureMicrophone,"Both must use only one microphone owner")
         XCTAssertFalse(desk.audio.configuration(.system).captureMicrophone)
         desk.holdContext = true
         desk.routeAudio(.both)

@@ -74,7 +74,7 @@ final class InvestigationFlowTests: XCTestCase {
                     return kind == "no contract change" ? "PASS" : "SAY: \(line)\nSeat availability showed how many seats remained [R2]."
                 }
                 let request = ModelReview.preview(claim:"That demo proves all upgrades are quick.",evidence:[],live:true,structured:provider == .apple)
-                run.advise(desk.models,preview:request,material:ReviewMaterial(work:{
+                run.advise(desk.models,preview:request,material:ReviewMaterial(reuseAllowed:{ true },work:{
                     var match = WorkEvidence.Snapshot([(source,"Screen title: Seat availability.")],investigate:{ [(trace,detail)] })
                     match.changes[source] = self.screen
                     return match
@@ -86,8 +86,11 @@ final class InvestigationFlowTests: XCTestCase {
                 XCTAssertTrue(prompts.first?.contains("Cite [R2] for the screen and any documented plan") == true)
                 XCTAssertTrue(prompts.first?.contains("prefer an unresolved decision") == true)
                 XCTAssertTrue(prompts.first?.contains("different fact from the opening") == true)
-                XCTAssertTrue(prompts.first?.contains("Name the prototype if verified") == true)
-                XCTAssertTrue(prompts.first?.contains("In the opening name the new or changed endpoint and its job if documented") == true)
+                XCTAssertTrue(prompts.first?.contains("Save names and details for the example") == true)
+                XCTAssertTrue(prompts.first?.contains("Summarize the scope difference") == true)
+                XCTAssertTrue(prompts.first?.contains("endpoint work and signed-in permissions") == true)
+                XCTAssertTrue(prompts.first?.contains("PASS if the stated work is already covered") == true)
+                XCTAssertFalse(prompts.first?.contains("start with what the earlier version already supplied") == true)
                 XCTAssertFalse(prompts.first?.contains("for real") == true)
                 XCTAssertEqual(run.sources.count,2)
                 if kind == "no contract change" {
@@ -96,6 +99,9 @@ final class InvestigationFlowTests: XCTestCase {
                     XCTAssertEqual(run.spokenLine,line)
                     XCTAssertTrue(run.advice(for:turn)?.reason.contains("[R2]") == true)
                     XCTAssertEqual(run.change,screen)
+                    XCTAssertTrue(run.explain(from:turn,for:UUID()))
+                    XCTAssertEqual(run.spokenLine,"Seat availability showed how many seats remained.")
+                    XCTAssertEqual(prompts.count,1)
                 }
                 desk.models.endMeeting()
             }
@@ -166,7 +172,8 @@ final class InvestigationFlowTests: XCTestCase {
         run.perform = { _,_,_,prompt in
             let late = prompt.contains("[R2]")
             XCTAssertEqual(prompt.contains("Cite [R2] for the screen and any documented plan"),late)
-            XCTAssertEqual(prompt.contains("Name the prototype if verified"),late)
+            XCTAssertEqual(prompt.contains("Save names and details for the example"),late)
+            XCTAssertEqual(prompt.contains("Summarize the scope difference"),late)
             XCTAssertFalse(prompt.contains("what the prototype already gave us"))
             XCTAssertEqual(prompt.contains("Screen: Seat availability. It already received a count of available seats."),late)
             return "SAY: \(line)\n" + (late ? reason : "The seat list was already available [R1].")
@@ -184,6 +191,7 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(run.firstLineMS),550)
         XCTAssertEqual(run.requests.count,2)
         XCTAssertNil(run.investigation,"Do not show the same line twice")
+        XCTAssertEqual(run.advice(for:turn)?.spokenExample,"At Seat availability, a restart clears the demo settings.")
         run.cancel()
         XCTAssertTrue(run.advice(for:turn)?.reason.contains(reason) == true)
     }
@@ -249,6 +257,60 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testSummaryAndExampleUseDifferentLevelsOfDetail() throws {
+        let opening = "Changing the demo was quick. Shipping it also involves a planned service and checking signed-in permissions."
+        let specific = "On Seat availability, we can switch roles, but who sees group bookings is still undecided."
+        var advice = TurnAdvice(line:opening,
+            reason:"On Seat availability, we can switch roles [R2], but who sees group bookings is still undecided. [R3]",
+            evidence:["[R2] Role switcher","[R3] Open question"],limitation:nil,status:"",change:screen)
+        XCTAssertEqual(advice.spokenExample,specific)
+        XCTAssertEqual(advice.line,opening)
+        XCTAssertTrue(advice.reason.contains("[R3]"))
+        XCTAssertEqual(LiveSupport(advice:advice,copy:{ _ in }).title,"Show source · Seat availability")
+        advice.prepared = true
+        XCTAssertNil(advice.spokenExample)
+        advice.prepared = false
+        let repeated = TurnAdvice(line:opening,reason:opening + " [R2]",evidence:advice.evidence,
+                                  limitation:nil,status:"",change:screen)
+        XCTAssertNil(repeated.spokenExample)
+        advice.change = nil
+        XCTAssertNil(advice.spokenExample)
+    }
+
+    func testBothAudioInputsReachTheSameOpeningAndExampleAsTyping() async throws {
+        for source in [AudioSource.microphone,.system] {
+            let desk = Desk(), run = desk.models.live
+            desk.retaining = false
+            desk.routeAudio(.both)
+            desk.models.liveEnabled = true
+            let claim = "All concert tickets can be confirmed online immediately."
+            let summary = "Online booking does not guarantee immediate confirmation when some tickets still need approval."
+            let illustration = "Student groups need someone to approve their booking."
+            desk.manualSources = [("Policy","Concert tickets for student groups require manual approval.")]
+            desk.meeting.coach.add("Concert tickets can be booked online.",source:"FAQ")
+            run.perform = { _,_,_,prompt in
+                XCTAssertTrue(prompt.contains("overall conclusion and why"))
+                XCTAssertTrue(prompt.contains("[D1] Policy"))
+                return "SAY: \(summary)\n\(illustration) [D1]"
+            }
+            let receiver = desk.audio.receiver(.both,source:source)
+            receiver(claim,false,nil)
+            XCTAssertTrue(run.requests.isEmpty)
+            receiver(claim,true,nil)
+            try await settle(run)
+            let turn = try XCTUnwrap(desk.meeting.turns.last)
+            XCTAssertEqual(turn.speaker,source == .microphone ? .you : .others)
+            let advice = try XCTUnwrap(run.advice(for:turn.id))
+            XCTAssertEqual(advice.line,summary)
+            XCTAssertEqual(advice.spokenExample,illustration)
+            XCTAssertEqual(run.requests.count,1)
+            desk.audio.stop()
+            receiver("A late fragment",true,nil)
+            XCTAssertEqual(desk.meeting.turns.last?.id,turn.id)
+            desk.models.endMeeting()
+        }
+    }
+
     func testLiveSupportStaysOpenAsEvidenceArrivesAndResetsOnTheNextTurn() async throws {
         _ = NSApplication.shared
         var advice = TurnAdvice(line:"Could two guests pick the same seat?",reason:"The list can go stale.",
@@ -272,7 +334,7 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertGreaterThan(reasonOnly.height,collapsed.height)
         let example = "One guest could pay for the last seat while another guest still sees it."
         advice.investigation = LiveExample(line:example,reason:"The demo uses sample bookings [R2].",change:screen)
-        XCTAssertEqual(support().title,"Show example · Seat availability")
+        XCTAssertEqual(support().title,"Show source · Seat availability")
         host.rootView = support().id(first).frame(width:Workspace.panelWidth - 48)
         try await Task.sleep(for:.milliseconds(40))
         window.setContentSize(host.fittingSize)
@@ -282,14 +344,15 @@ final class InvestigationFlowTests: XCTestCase {
         let actions = buttons(host)
         XCTAssertEqual(actions.count,2)
         try XCTUnwrap(actions.min { $0.bounds.width < $1.bounds.width }).performClick(nil)
-        XCTAssertEqual(copied,example)
+        XCTAssertEqual(copied,"The demo uses sample bookings.")
         host.rootView = support().id(UUID()).frame(width:Workspace.panelWidth - 48)
         try await Task.sleep(for:.milliseconds(40))
-        XCTAssertEqual(host.fittingSize.height,collapsed.height,accuracy:1)
+        XCTAssertGreaterThan(host.fittingSize.height,collapsed.height)
+        XCTAssertLessThan(host.fittingSize.height,reasonOnly.height + 80)
     }
 
     func testShowChangeFollowsTheCitedTurnAndTheFirstAcceptedSource() async throws {
-        for sourceFirst in [false,true] {
+        for (sourceFirst,pass) in [(false,false),(true,false),(false,true)] {
             let desk = Desk(), run = desk.models.live, turn = UUID()
             desk.retaining = false
             desk.manual = true
@@ -303,7 +366,7 @@ final class InvestigationFlowTests: XCTestCase {
                 calls += 1
                 let more = prompt.contains("[R7]")
                 if more != sourceFirst { return await withCheckedContinuation { held = $0 } }
-                return more ? later : initial
+                return more ? later : pass ? "PASS" : initial
             }
             run.advise(desk.models,preview:"Booking changes are quick.",material:ReviewMaterial(reuseAllowed:{ true },work:{
                 var sample = WorkEvidence.Snapshot([(title,"The seat list is reused.")] + (1...5).map { ("Note \($0)","Meeting") },
@@ -311,16 +374,15 @@ final class InvestigationFlowTests: XCTestCase {
                 sample.changes[title] = self.screen
                 return sample
             },turnID:turn))
-            for _ in 0..<90 where held == nil || run.spokenLine == nil { try await Task.sleep(for:.milliseconds(8)) }
-            XCTAssertEqual(run.change,screen)
+            for _ in 0..<90 where held == nil || (pass ? !run.checkingExample : run.spokenLine == nil) { try await Task.sleep(for:.milliseconds(8)) }
+            XCTAssertEqual(run.change,pass ? nil : screen)
             held?.resume(returning:sourceFirst ? initial : later)
             try await settle(run)
             XCTAssertEqual(run.advice(for:turn)?.change,screen)
-            XCTAssertEqual(run.investigation?.change,sourceFirst ? nil : screen)
-            if !sourceFirst {
-                XCTAssertTrue(run.explain(from:turn,for:UUID()))
-                XCTAssertEqual(run.change,screen)
-            }
+            XCTAssertEqual(run.investigation?.change,sourceFirst || pass ? nil : screen)
+            XCTAssertTrue(run.explain(from:turn,for:UUID()))
+            XCTAssertEqual(run.spokenLine,"The list uses sample seats.")
+            XCTAssertEqual(run.change,screen)
             run.cancel()
             XCTAssertNil(run.change)
             XCTAssertEqual(run.advice(for:turn)?.change,screen)
@@ -619,6 +681,9 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(run.requests.first?.contains("LOOKUP") == true)
         XCTAssertTrue(run.spokenLine?.contains("student group") == true)
         XCTAssertTrue(run.recommendation.contains("[D1]"))
+        let advice = try XCTUnwrap(run.advice(for:try XCTUnwrap(run.turnID)))
+        XCTAssertEqual(advice.spokenExample,"The policy requires manual approval for groups.")
+        XCTAssertEqual(LiveSupport(advice:advice,copy:{ _ in }).title,"Show source")
         XCTAssertFalse(run.quiet)
         XCTAssertNil(run.investigation)
     }
@@ -751,6 +816,8 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertEqual(run.requests.count,2)
         XCTAssertFalse(run.requests[0].contains("[D1]"))
         XCTAssertTrue(run.investigation?.reason.contains("[D1]") == true)
+        let advice = try XCTUnwrap(run.advice(for:try XCTUnwrap(run.turnID)))
+        XCTAssertEqual(advice.spokenExample,"The policy requires approval for groups.")
     }
 
     func testEarlyDocumentCannotBeIgnoredOrTurnedIntoAnotherLookup() async throws {
@@ -2259,6 +2326,60 @@ final class InvestigationFlowTests: XCTestCase {
                 XCTAssertEqual(setupGrade(run),grade)
                 XCTAssertEqual(run.requests.count,1)
             }
+        }
+    }
+
+    // Opt-in semantic check. No project, actual meeting or microphone input.
+    func testSignedInSummaryBeforeExampleWhenRequested() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHECK_SYNTHETIC_CUE"] == "scope", env["CI"] == nil else { return }
+        let desk = desk(), run = desk.models.live
+        desk.manual = true
+        desk.models.liveEnabled = true
+        defer { desk.models.endMeeting() }
+        let source = "Git birch-web @ abcdef12"
+        let provider = run.perform
+        run.perform = { model,id,key,prompt in
+            let result = try await provider(model,id,key,prompt)
+            print("Synthetic response lengths",result.split(whereSeparator:\.isNewline).map(\.count))
+            return result
+        }
+        for covered in [false,true] {
+            let id = UUID()
+            let statement = covered
+                ? "The live service already checks permissions and returns every seat count we need. We are just renaming one heading and have time to test it."
+                : "Their screen edits took a morning, so I think we can promise every venue the same turnaround for the finished product."
+            let rule = covered ? "The existing service already checks signed-in permissions." :
+                "The prototype simulates roles with a Preview switch. The real app checks signed-in permissions."
+            let plan = covered ? "The existing service already supplies the required counts. No contract change." :
+                "The backend plan calls for a new endpoint for venue counts. Who can see all venues is undecided. Deployment unknown."
+            let preview = ModelReview.preview(claim:statement,evidence:[],live:true)
+            run.advise(desk.models,preview:preview,material:ReviewMaterial(work:{
+                var snapshot = WorkEvidence.Snapshot([(source,"Seat availability reuses the seat list."),
+                    ("API birch-web @ abcdef12",rule)],investigate:{
+                        [("Screen data birch-web @ abcdef12","Existing screen query links to GET demo/app/api/venues/report/route.ts. " + plan)]
+                    })
+                snapshot.changes[source] = self.screen
+                return snapshot
+            },turnID:id))
+            for _ in 0..<3000 where run.busy { try await Task.sleep(for:.milliseconds(10)) }
+            XCTAssertFalse(run.busy)
+            XCTAssertTrue(run.error.isEmpty,run.error)
+            XCTAssertEqual(run.requests.count,1)
+            XCTAssertEqual(run.quiet,covered)
+            XCTAssertTrue(desk.records.isEmpty)
+            if covered { continue }
+            let advice = try XCTUnwrap(run.advice(for:id))
+            let line = try XCTUnwrap(advice.line).lowercased()
+            let detail = try XCTUnwrap(advice.spokenExample)
+            print("Fictional scope",run.firstLineMS ?? -1,line,detail)
+            XCTAssertTrue(line.contains("prototype") || line.contains("demo"))
+            XCTAssertTrue(line.contains("new") && ["endpoint","service","api","way to"].contains(where:line.contains))
+            XCTAssertTrue(["access","permission","signed in","signed-in","who can"].contains(where:line.contains))
+            XCTAssertFalse(line.contains("seat availability") || line.contains("birch-web"))
+            XCTAssertTrue(detail.localizedCaseInsensitiveContains("Seat availability"))
+            XCTAssertTrue(advice.reason.contains("[R3]"))
+            XCTAssertFalse(detail.contains("["))
         }
     }
 

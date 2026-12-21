@@ -146,6 +146,20 @@ struct TurnAdvice {
     var prepared = false
     var investigation: LiveExample?
     var change: WorkEvidence.ScreenChange?
+
+    // Keep the checked references on the proof, out of the words to say aloud.
+    var spokenExample: String? {
+        guard !prepared, let line else { return nil }
+        // A later review can confirm the opening and append a more specific reason.
+        guard let last = (investigation?.reason ?? reason).split(separator:"\n").last else { return nil }
+        let detail = String(last)
+        let screen = investigation == nil ? change : investigation?.change
+        guard (screen != nil && detail.contains(#/\[R\d+\]/#)) || detail.contains(#/\[D\d+\]/#) else { return nil }
+        let text = detail.replacing(#/ *\[(?:[RD]\d+|[A-L])\]/#,with:"").trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let clean = OnDevice.clean(text,statement:true), !clean.contains(#/[\[\]*]/#),
+              Coach.natural(clean,wordLimit:42), !ModelReview.repeatsLive(clean,prior:line) else { return nil }
+        return clean
+    }
 }
 
 @MainActor
@@ -224,7 +238,8 @@ final class ReviewRun: ObservableObject {
 
     func explain(from previous: UUID, for turn: UUID) -> Bool {
         guard preparedFrom == previous, reuseAllowed?() == true,
-              let prior = advice(for:previous), let text = prior.investigation?.line ?? prior.example else { return false }
+              let prior = advice(for:previous),
+              let text = prior.spokenExample ?? prior.investigation?.line ?? prior.example else { return false }
         cancel()
         history[previous]?.example = nil
         turnID = turn
@@ -365,7 +380,9 @@ final class ReviewRun: ObservableObject {
             let label = "[R\(count + 1)]"
             let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
             let guidance = """
-            For estimates start with what the earlier version already supplied. Name the prototype if verified. In the opening name the new or changed endpoint and its job if documented. Explain why that affects the estimate. For readiness use the action's outcome. For the example prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
+            PASS if the stated work is already covered. A related edit cannot expand the claim.
+            Summarize the scope difference in one sentence. For estimates contrast prototype edits (if verified) with delivery. Include planned endpoint work and signed-in permissions together if supported. Keep new distinct from changed. Never assume missing work. For readiness lead with the action's outcome.
+            Save names and details for the example. On the named screen prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
             """
             return (record,guidance,change)
         }
@@ -430,6 +447,17 @@ final class ReviewRun: ObservableObject {
     private static func repeated(_ line: String, in material: ReviewMaterial) -> Bool {
         [material.heardQuestion,material.previousSuggestion].compactMap { $0 }.contains {
             ModelReview.repeatsLive(line,prior:$0)
+        }
+    }
+
+    private func promote(_ detail: LiveExample, for material: ReviewMaterial, started: Date) {
+        line = detail.line
+        answer = detail.reason
+        change = detail.change
+        firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
+        if !workTimedOut, !canRetryWork {
+            preparedFrom = material.turnID
+            reuseAllowed = material.reuseAllowed
         }
     }
 
@@ -606,10 +634,7 @@ final class ReviewRun: ObservableObject {
                                 self.task = nil
                                 self.investigationTask = nil
                                 self.earlier = nil
-                                self.line = detail.line
-                                self.answer = detail.reason
-                                self.change = detail.change
-                                self.firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
+                                self.promote(detail,for:material,started:started)
                                 self.busy = false
                                 Logger(subsystem:"local.counterexample.meetings",category:"review")
                                     .info("live point ms=\(self.firstLineMS ?? 0) sourceFirst=true requests=\(self.requests.count)")
@@ -673,13 +698,14 @@ final class ReviewRun: ObservableObject {
                         try changes.validate(advice.line,reason:advice.answer)
                         let repeated = advice.line.map { Self.repeated($0,in:material) } ?? false
                         line = repeated ? nil : advice.line
-                        if !repeated, let extra = advice.example, !workTimedOut, !canRetryWork {
-                            example = extra
+                        result = repeated ? "" : advice.answer
+                        if material.currentSources() { change = changes.cited(in:result) }
+                        if line != nil, !workTimedOut, !canRetryWork,
+                           advice.example != nil || change != nil || !documentLabels.isEmpty {
+                            example = advice.example
                             preparedFrom = material.turnID
                             reuseAllowed = material.reuseAllowed
                         }
-                        result = repeated ? "" : advice.answer
-                        if material.currentSources() { change = changes.cited(in:result) }
                         quiet = result.isEmpty
                         Logger(subsystem:"local.counterexample.meetings",category:"review")
                             .info("live review ms=\(Int(-started.timeIntervalSinceNow * 1000)) requests=\(self.requests.count) gitTimeout=\(self.workTimedOut)")
@@ -708,10 +734,7 @@ final class ReviewRun: ObservableObject {
                                 }
                             } else {
                                 // A rationale alone isn't a usable spoken point.
-                                line = detail.line
-                                answer = detail.reason
-                                change = detail.change
-                                firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
+                                promote(detail,for:material,started:started)
                             }
                         }
                         quiet = answer.isEmpty
@@ -842,10 +865,13 @@ struct LiveSupport: View {
     let copy: (String) -> Void
     @State private var expanded = false
 
-    private var example: String? { advice.investigation?.line ?? advice.example }
+    private var example: String? { advice.spokenExample ?? advice.investigation?.line ?? advice.example }
 
     var title: String {
-        let change = advice.change ?? advice.investigation?.change
+        let change = advice.investigation?.change ?? advice.change
+        if advice.spokenExample != nil {
+            return (expanded ? "Hide source" : "Show source") + (change.map { " · " + $0.screen } ?? "")
+        }
         guard change != nil || example != nil else { return "Why this matters" }
         return (expanded ? "Hide example" : "Show example") + (change.map { " · " + $0.screen } ?? "")
     }
@@ -856,7 +882,19 @@ struct LiveSupport: View {
                 Text(verbatim:advice.reason).font(.readingBody).lineSpacing(2).textSelection(.enabled)
             }
         } else if !advice.reason.isEmpty || example != nil || advice.change != nil {
+            let spoken = advice.spokenExample
             VStack(alignment:.leading,spacing:7) {
+                if let spoken {
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack {
+                            Text("For example").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Copy example") { copy(spoken) }.buttonStyle(.borderless).controlSize(.small)
+                        }
+                        Text(verbatim:spoken).font(.readingBody).lineSpacing(2)
+                            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    }
+                }
                 Button {
                     expanded.toggle()
                 } label: {
@@ -873,12 +911,12 @@ struct LiveSupport: View {
                         if !advice.reason.isEmpty {
                             Text(verbatim:advice.reason).font(.readingBody)
                         }
-                        if let example {
+                        if spoken == nil, let example {
                             Text(verbatim:example).font(.readingBody.weight(.medium))
-                            if let detail = advice.investigation, detail.reason != advice.reason {
-                                Text(verbatim:detail.reason).font(.callout).foregroundStyle(.secondary)
-                            }
                             Button("Copy example") { copy(example) }.buttonStyle(.borderless).controlSize(.small)
+                        }
+                        if let detail = advice.investigation, detail.reason != advice.reason {
+                            Text(verbatim:detail.reason).font(.callout).foregroundStyle(.secondary)
                         }
                         if let change = advice.change { proof(change) }
                         if let change = advice.investigation?.change, change != advice.change { proof(change) }

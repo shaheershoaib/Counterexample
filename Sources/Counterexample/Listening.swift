@@ -1,6 +1,7 @@
 import AVFoundation
 import ScreenCaptureKit
 import Speech
+import OSLog
 import Engine
 
 enum AudioSource: String, CaseIterable {
@@ -104,16 +105,16 @@ final class SpeechLane {
 }
 
 private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
-    let lanes: [AudioSource:SpeechLane]
+    let lane: SpeechLane
     let disconnected: () -> Void
-    init(_ lanes: [AudioSource:SpeechLane], disconnected: @escaping () -> Void) {
-        self.lanes = lanes
+    init(_ lane: SpeechLane, disconnected: @escaping () -> Void) {
+        self.lane = lane
         self.disconnected = disconnected
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio || type == .microphone, sample.isValid, sample.dataReadiness == .ready,
-              sample.numSamples > 0, let lane = lanes[type == .audio ? .system : .microphone] else { return }
+        guard type == .audio, sample.isValid, sample.dataReadiness == .ready,
+              sample.numSamples > 0 else { return }
         let frames = AVAudioFrameCount(sample.numSamples)
         guard let desc = sample.formatDescription else { disconnected(); return }
         let format = AVAudioFormat(cmAudioFormatDescription:desc)
@@ -133,6 +134,7 @@ final class Listening: ObservableObject {
     @Published private(set) var partial = ""
     @Published var problem: String?
     private var run = UUID()
+    private var starting = false
     private(set) var lanes: [AudioSource:SpeechLane] = [:]
     private var pending: [AudioSource:String] = [:]
     private var output: CaptureOutput?
@@ -142,8 +144,8 @@ final class Listening: ObservableObject {
 
     func configuration(_ selected: AudioSource) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        config.capturesAudio = true
-        config.captureMicrophone = selected == .both
+        config.capturesAudio = selected != .microphone
+        config.captureMicrophone = false
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 16000
         config.channelCount = 1
@@ -156,7 +158,9 @@ final class Listening: ObservableObject {
     func receiver(_ selected: AudioSource, source: AudioSource) -> (String,Bool,Int?) -> Void {
         let token = run
         return { [weak self] words, final, voice in
-            guard let self, token == self.run else { return }
+            // Both can receive Mac results before the microphone starts. A failed
+            // start must neither submit final turns nor leave partial turns to flush.
+            guard let self, token == self.run, !self.starting else { return }
             self.pending[source] = final ? nil : words
             self.partial = selected.channels.compactMap { key in
                 self.pending[key].map { key.rawValue + " · " + $0 }
@@ -190,68 +194,127 @@ final class Listening: ObservableObject {
         }
     }
 
-    func start(_ selected: AudioSource) {
-        guard status == nil else { return }
+    struct Inputs {
+        var microphoneStatus: @MainActor () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for:.audio) }
+        var requestMicrophone: @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for:.audio) }
+        var prepare: @MainActor (Listening,AudioSource) async throws -> Void = { try await $0.prepare($1) }
+        var startMac: @MainActor (Listening) async throws -> Void = { try await $0.startMac() }
+        var startMic: @MainActor (Listening) throws -> Void = { try $0.startMic() }
+        var stop: @MainActor (Listening) -> Void = { $0.stopInputs() }
+    }
+    var inputs = Inputs()
+    private enum InputError: Error { case noInput, noDisplay }
+
+    static func tapFrames(rate: Double, channels: AVAudioChannelCount) throws -> AVAudioFrameCount {
+        // AVAudioNode accepts taps of 100 to 400 ms. The hardware rate can change with the input.
+        let frames = ceil(rate / 10)
+        guard let count = AVAudioFrameCount(exactly:frames), count > 0, channels > 0 else { throw InputError.noInput }
+        return count
+    }
+
+    // A single owner for the microphone in both modes. ScreenCaptureKit only gets Mac audio.
+    private func startMic() throws {
+        guard let lane = lanes[.microphone] else { throw InputError.noInput }
+        let mic = AVAudioEngine()
+        let node = mic.inputNode
+        let hardware = node.inputFormat(forBus:0)
+        let frames = try Self.tapFrames(rate:hardware.sampleRate,channels:hardware.channelCount)
+        node.installTap(onBus:0,bufferSize:frames,format:nil) { buffer,_ in lane.feed(buffer) }
+        engine = mic
+        try mic.start()
+    }
+
+    private func startMac() async throws {
+        let token = run
+        // This one request handles the first system recording consent. Do not pre-request it separately.
+        let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+        guard token == run, let lane = lanes[.system] else { throw CancellationError() }
+        guard let display = content.displays.first else { throw InputError.noDisplay }
+        let sink = CaptureOutput(lane) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.run == token else { return }
+                self.fail("Mac audio stopped. Check the output device and restart listening.")
+            }
+        }
+        output = sink
+        let filter = SCContentFilter(display:display,excludingWindows:[])
+        let capture = SCStream(filter:filter,configuration:configuration(.system),delegate:sink)
+        let queue = DispatchQueue(label:"Counterexample.Audio")
+        try capture.addStreamOutput(sink,type:.audio,sampleHandlerQueue:queue)
+        stream = capture
+        try await capture.startCapture()
+        if token != run { try? await capture.stopCapture() }
+    }
+
+    @discardableResult
+    func start(_ selected: AudioSource) -> Task<Void,Never>? {
+        guard status == nil else { return nil }
         problem = nil
+        starting = true
         status = "Starting…"
         let token = UUID()
         run = token
-        Task {
+        return Task {
+            guard token == run else { return }
+            if selected != .system {
+                let allowed: Bool
+                switch inputs.microphoneStatus() {
+                case .authorized: allowed = true
+                case .notDetermined: allowed = await inputs.requestMicrophone()
+                case .restricted: return fail("Microphone access is restricted on this Mac. Choose Mac audio.")
+                default: allowed = false
+                }
+                guard token == run else { return }
+                guard allowed else {
+                    return fail("Check Microphone access for Counterexample in System Settings. If already allowed, quit and reopen the app or choose Mac audio.")
+                }
+            }
+            var stage = "speech"
             var message = "Couldn’t start on-device US English transcription. Check installed speech models or try a single input."
             do {
-                if selected != .system {
-                    let allowed = await AVCaptureDevice.requestAccess(for:.audio)
-                    guard token == run else { return }
-                    guard allowed else { return fail("Allow Microphone access in System Settings or choose Mac audio.") }
-                }
-                try await prepare(selected)
+                try await inputs.prepare(self,selected)
                 guard token == run else { return }
-                if selected == .microphone, let lane = lanes[.microphone] {
-                    message = "Couldn’t start the microphone. Check the selected audio input."
-                    let mic = AVAudioEngine()
-                    let node = mic.inputNode
-                    let format = node.outputFormat(forBus:0)
-                    guard format.sampleRate > 0, format.channelCount > 0 else { return fail(message) }
-                    node.installTap(onBus:0,bufferSize:1024,format:format) { buffer,_ in lane.feed(buffer) }
-                    engine = mic
-                    try mic.start()
-                } else {
-                    message = "Mac audio unavailable. Check Screen & System Audio Recording access, then reopen Counterexample."
-                    let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+                if selected != .microphone {
+                    stage = "system"
+                    message = "Couldn’t start Mac audio. Check the output device or try Microphone."
+                    try await inputs.startMac(self)
                     guard token == run else { return }
-                    guard let display = content.displays.first else { return fail("No display for Mac audio.") }
-                    let config = configuration(selected)
-                    let sink = CaptureOutput(lanes) { [weak self] in
-                        DispatchQueue.main.async {
-                            guard let self, self.run == token else { return }
-                            self.fail("Audio stopped. Check your inputs and restart listening.")
-                        }
-                    }
-                    output = sink
-                    let filter = SCContentFilter(display:display,excludingWindows:[])
-                    let capture = SCStream(filter:filter,configuration:config,delegate:sink)
-                    let queue = DispatchQueue(label:"Counterexample.Audio")
-                    try capture.addStreamOutput(sink,type:.audio,sampleHandlerQueue:queue)
-                    if selected == .both { try capture.addStreamOutput(sink,type:.microphone,sampleHandlerQueue:queue) }
-                    stream = capture
-                    try await capture.startCapture()
-                    guard token == run else { try? await capture.stopCapture(); return }
                 }
+                if selected != .system {
+                    stage = "mic"
+                    message = "Couldn’t start the microphone. Check Sound → Input in System Settings or choose Mac audio."
+                    try inputs.startMic(self)
+                }
+                guard token == run else { return }
+                starting = false
                 status = selected.rawValue
             } catch {
-                if token == run { fail(message) }
+                guard token == run else { return }
+                Logger(subsystem:"local.counterexample.meetings",category:"audio")
+                    .error("Start failed at \(stage,privacy:.public) code=\((error as NSError).code,privacy:.public)")
+                if case InputError.noDisplay = error { return fail("No display for Mac audio.") }
+                if (error as NSError).domain == SCStreamErrorDomain,
+                   (error as NSError).code == SCStreamError.Code.userDeclined.rawValue {
+                    return fail("Check Screen & System Audio Recording for Counterexample in System Settings. If already allowed, quit and reopen the app or choose Microphone.")
+                }
+                fail(message)
             }
         }
     }
 
-    func stop(keepLast: Bool = true) {
-        run = UUID()
+    private func stopInputs() {
         if let stream { Task { try? await stream.stopCapture() } }
         stream = nil
         output = nil
         engine?.inputNode.removeTap(onBus:0)
         engine?.stop()
         engine = nil
+    }
+
+    func stop(keepLast: Bool = true) {
+        run = UUID()
+        starting = false
+        inputs.stop(self)
         lanes.values.forEach { $0.cancel() }
         lanes.removeAll()
         if keepLast {
