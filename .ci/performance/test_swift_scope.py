@@ -8,6 +8,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 LIVE = "Sources/Engine/WorkEvidence.swift"
+FETCH = "model." + "fetch" + "All()"
 PROBE = """
 import json, pathlib, sys
 with pathlib.Path(sys.argv[1]).open('a') as calls:
@@ -82,7 +83,7 @@ class ScopeTest(unittest.TestCase):
             ("Sources/Counterexample/ModelReviewView.swift", 'let facts = await investigate()'),
             ("Sources/Engine/ReviewSearch.swift", 'for doc in documents { search(doc) }'),
             ("Sources/Engine/Coach.swift", 'let score = hits.map(score)'),
-            ("Sources/Engine/Feed.swift", 'let result = model.fetchAll()')]:
+            ("Sources/Engine/Feed.swift", f'let result = {FETCH}')]:
             with self.subTest(line=line):
                 self.git("reset", "--hard", "-q", self.base)
                 self.write(name, line)
@@ -96,13 +97,42 @@ class ScopeTest(unittest.TestCase):
         self.commit()
         self.check(0, 1)  # removal
 
+    def test_existing_scan_limits(self):
+        self.policy()
+        for before, after in [
+                ("guard (1...12).contains(names.count), active else {", "guard (1...120).contains(names.count), active else {"),
+                ("guard matches <= 6 else { break }", "guard matches <= 60 else { break }"),
+                ("guard active, data.count + bytes.count <= 384_000 else { return nil }",
+                 "guard active, data.count + bytes.count <= 3_840_000 else { return nil }")]:
+            with self.subTest(before=before):
+                self.write(LIVE, before)
+                self.commit()
+                self.base = self.git("rev-parse", "HEAD")
+                self.write(LIVE, after)
+                self.commit()
+                self.check(0, 1)
+
+    def test_single_record_and_styling(self):
+        self.policy()
+        for before, after in [
+                ('Button("Investigate") { investigate() }.padding(8)', 'Button("Investigate") { investigate() }.padding(12)'),
+                ('if WorkEvidence.external(value) {', 'if WorkEvidence.external(value.trimmingCharacters(in: .whitespaces)) {')]:
+            with self.subTest(before=before):
+                name = "Sources/Counterexample/Desk.swift"
+                self.write(name, before)
+                self.commit()
+                self.base = self.git("rev-parse", "HEAD")
+                self.write(name, after)
+                self.commit()
+                self.check(0, 0)
+
     def test_skip_non_volume(self):
         self.policy()
         self.write(LIVE, '// for repo in repositories\nlet title = "evidence.filter { example }"')
         self.write("Sources/Counterexample/Desk.swift", 'self.project = project')
         self.write("Sources/Counterexample/Workspace.swift", 'Text("Join").font(.caption)')
         self.write("Tests/EngineTests/Example.swift", 'let values = turns.suffix(300)')
-        self.write("README.md", "model.fetchAll()")
+        self.write("README.md", FETCH)
         self.commit()
         self.check(0, 0)
 

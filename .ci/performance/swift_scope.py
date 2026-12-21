@@ -19,9 +19,10 @@ TRAVERSAL = re.compile(
     rf"|\b{COLLECTION}\.count\s*[<>!=]=?\s*\d+"
 )
 GIT_WORK = re.compile(r"\b(?:git|gitExecutable|revision|tree|trace|markupDelta|architecture|discover|evidence)"
-                      r"\s*\(|\bdeadline\b|-(?:512|max-count)|\bfor\s+\w+\s+in\b")
-LIVE_WORK = re.compile(r"\b(?:investigate|liveWork|reviewExample|inspectWork|prepareIndex)\s*\("
-                       r"|\b(?:WorkEvidence|ReviewSearch)\.\w+\(")
+                      r"\s*\(|\bnames\.count\b|\b(?:matches|bytes\.count)\s*[<>]=?\s*\d+"
+                      r"|\bdeadline\b|-(?:512|max-count)|\bfor\s+\w+\s+in\b")
+LIVE_WORK = re.compile(r"\b(?:await\s+investigate|liveWork|reviewExample|inspectWork|prepareIndex)\s*\("
+                       r"|\b(?:WorkEvidence\.(?:prepare|snapshot)|ReviewSearch\.find)\(")
 LITERAL = re.compile(r'"(?:[^"\\]|\\[^(])*"')
 
 
