@@ -239,7 +239,7 @@ extension Desk {
         guard !paused else { return }
         if joined.values.contains(where:{ $0 <= now }) { joined = joined.filter { $0.value > now } }
         reminded = reminded.filter { $0.value > now }
-        let visible = agenda.filter { now < $0.end || ($0.joinURL != nil && now < $0.end + Appointment.joinGrace) }
+        let visible = agenda.filter { now < $0.end || ($0.actionURL != nil && now < $0.end + Appointment.joinGrace) }
         if visible.count != agenda.count {
             agenda = visible
             if agenda.isEmpty { agendaStatus = "No meetings in the next 24 hours." }
@@ -288,23 +288,28 @@ extension Desk {
     }
 
     func joinLabel(_ event: Appointment) -> String? {
-        guard event.joinURL != nil else { return nil }
+        guard event.joinURL != nil else { return event.inviteURL == nil ? nil : "Open invite" }
         return joined[Occurrence(event)] == nil ? "Join" : "Rejoin"
     }
 
     func join(_ event: Appointment) {
         let now = agendaNow()
         guard !paused, !loadingAgenda, now < agendaRefresh, agenda.contains(event),
-              now < event.end + Appointment.joinGrace, let url = event.joinURL else {
+              now < event.end + Appointment.joinGrace, let url = event.actionURL else {
             agendaLog.debug("meeting_open rejected")
             return
         }
         guard openMeeting(url) else {
-            agendaStatus = "Could not open the meeting link."
+            agendaStatus = event.joinURL == nil ? "Could not open the calendar invite." : "Could not open the meeting link."
             agendaLog.error("meeting_open failed")
             return
         }
         agendaStatus = ""
+        guard event.joinURL != nil else {
+            if meetingReminder == [event] { meetingReminder = [] }
+            agendaLog.debug("calendar_invite opened")
+            return
+        }
         joined[Occurrence(event)] = event.end + Appointment.joinGrace
         // Keep the current call intact. Only the next detection may use this choice.
         // Detection can arrive several polls after the link itself expires.

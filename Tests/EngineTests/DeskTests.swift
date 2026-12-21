@@ -4,6 +4,47 @@ import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testOpenInvitePreservesCallStateAndRejectsRevocationOrExpiry() async throws {
+        let desk = Desk(), end = Date()
+        let invite = "https://www.google.com/calendar/event?eid=syntheticToken"
+        let event = Appointment(title:"Planning",start:end - 600,end:end,calendarInvite:invite)
+        let changed = Appointment(title:event.title,start:event.start,end:end,calendarInvite:invite + "2")
+        var now = end + 840, opened: [URL] = []
+        desk.agendaNow = { now }
+        desk.readAgenda = { _ in [event] }
+        desk.openMeeting = { opened.append($0); return false }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.meetingCues.first?.phase,.recent)
+        desk.join(event)
+        XCTAssertEqual(desk.agendaStatus,"Could not open the calendar invite.")
+        XCTAssertTrue(desk.joined.isEmpty)
+        desk.openMeeting = { opened.append($0); return true }
+        desk.checking = true
+        let current = Appointment(title:"Current",start:now - 60,end:now + 60)
+        desk.choices = [current]
+        desk.appointment = current
+        desk.join(event)
+        XCTAssertTrue(desk.agendaStatus.isEmpty)
+        XCTAssertEqual(desk.joinLabel(event),"Open invite")
+        XCTAssertNil(desk.nextCallEvent)
+        XCTAssertTrue(desk.checking)
+        XCTAssertTrue(desk.joined.isEmpty)
+        XCTAssertEqual(desk.appointment,current)
+        XCTAssertEqual(desk.choices,[current])
+        XCTAssertNil(desk.audio.status)
+        desk.readAgenda = { _ in [changed] }
+        desk.refreshAgenda(now)
+        desk.join(event)
+        await desk.agendaTask?.value
+        desk.join(event)
+        now = end + Appointment.joinGrace
+        desk.join(changed)
+        desk.advanceAgenda(at:now)
+        XCTAssertTrue(desk.agenda.isEmpty)
+        XCTAssertEqual(opened.map(\.absoluteString),[invite,invite])
+    }
+
     @MainActor func testUnusedJoinCannotBlockALaterMeeting() async {
         for manual in [true,false] {
             let desk = Desk()

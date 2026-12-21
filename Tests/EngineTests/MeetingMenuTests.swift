@@ -5,6 +5,38 @@ import XCTest
 
 @MainActor
 final class MeetingMenuTests: XCTestCase {
+    func testOpenInviteFromReminderAndMenuNeverJoins() async throws {
+        _ = NSApplication.shared
+        let desk = Desk(), lifetime = Lifetime(desk:desk), now = Date()
+        let invite = "https://www.google.com/calendar/event?eid=syntheticToken"
+        let event = Appointment(title:"Planning",start:now + 60,end:now + 600,calendarInvite:invite)
+        let video = Appointment(title:"Demo",start:now + 300,end:now + 600,
+                                joinURL:URL(string:"https://meet.google.com/abc-defg-hij"),calendarInvite:invite)
+        var opened: [URL] = []
+        desk.readAgenda = { _ in [event,video] }
+        desk.openMeeting = { opened.append($0); return true }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        let notice = MeetingReminderPanel(desk:desk,events:desk.meetingReminder)
+        XCTAssertEqual(notice.joinButton.title,"Open invite")
+        XCTAssertFalse(notice.joinButton.isHidden)
+        XCTAssertFalse(notice.canBecomeKey)
+        XCTAssertTrue(opened.isEmpty)
+        notice.joinButton.performClick(nil)
+        XCTAssertTrue(desk.meetingReminder.isEmpty)
+        let menu = lifetime.statusMenu(listening:false)
+        let action = try XCTUnwrap(menu.items.firstIndex { $0.title.hasPrefix("Open invite · Planning") })
+        XCTAssertTrue(menu.items.contains { $0.title.hasPrefix("Join Demo") })
+        XCTAssertFalse(menu.items.contains { $0.title.contains("syntheticToken") })
+        menu.performActionForItem(at:action)
+        XCTAssertTrue(desk.joined.isEmpty)
+        XCTAssertNil(desk.nextCallEvent)
+        desk.toggleDetection()
+        menu.performActionForItem(at:action)
+        XCTAssertEqual(opened.map(\.absoluteString),[invite,invite])
+        XCTAssertNil(desk.audio.status)
+    }
+
     func testNamedAgendaCountdownAndEarlyJoinWithoutAdditionalReads() async throws {
         _ = NSApplication.shared
         let desk = Desk(), lifetime = Lifetime(desk:desk)

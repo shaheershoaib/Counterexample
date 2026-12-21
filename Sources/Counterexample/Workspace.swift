@@ -331,7 +331,7 @@ private struct MeetingAction: View {
     let event: Appointment
 
     var body: some View {
-        if let label = desk.joinLabel(event), let host = event.joinURL?.host {
+        if let label = desk.joinLabel(event), let host = event.actionURL?.host {
             Button(label) { desk.join(event) }
                 .buttonStyle(.borderless).font(.body.weight(.semibold)).fixedSize()
                 .disabled(desk.loadingAgenda)

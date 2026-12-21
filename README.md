@@ -44,11 +44,13 @@ Each run reads at most 100 Railway projects and six environments, plus three Ver
 
 ### Join or rejoin a meeting
 
-Keep Counterexample running with call detection on. About two minutes before a scheduled meeting, a quiet reminder appears for up to 15 seconds. It shows the start time without the meeting title or link. Choose **Join** or dismiss it. Meetings starting together share a reminder. This is a window from Counterexample that leaves your work in focus. It needs no macOS notification permission and stays out of Notification Center.
+Keep Counterexample running with call detection on. About two minutes before a scheduled meeting, a quiet reminder appears for up to 15 seconds. It shows the start time without the meeting title or link. Choose the available action or dismiss it. Meetings starting together share a reminder. This is a window from Counterexample that leaves your work in focus. It needs no macOS notification permission and stays out of Notification Center.
 
 The menu bar shows the next meeting name and time remaining, for example **Design review · 3h 12m**. The name is visible when sharing your whole screen. Hover for the full title and start time. Click the name for **Join** or **Rejoin** on any meeting with a supported link in the next 24 hours, even before the reminder. Click the icon to show or hide Counterexample. Right-click either part for all controls, including when **Call** or **Listening** takes priority.
 
 You can also join from **Live**, **Check** or **Memory**. Use the calendar button to choose between overlapping events or refresh the list. Opening a meeting link leaves your current tab and draft alone. Listening still requires a separate choice.
+
+When there is no supported video link, **Open invite** takes you to the original Google Calendar event if its address is available. It leaves call detection, listening and your current meeting unchanged. If neither address is available, the meeting still appears in the schedule.
 
 If you open another link during a call, the countdown stays beside **Call** or **Listening**. The link alone does not end the current session. On a newly detected call, Counterexample only matches the meeting you opened if it is currently scheduled. Use **Check calendar** once an early meeting starts. If both calls use the same app without a gap, end the first meeting before switching clients.
 

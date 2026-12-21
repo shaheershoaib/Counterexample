@@ -911,7 +911,7 @@ final class InvestigationFlowTests: XCTestCase {
         func buttons(_ view: NSView) -> [NSButton] {
             view.subviews.compactMap { $0 as? NSButton } + view.subviews.flatMap(buttons)
         }
-        func checkAction(_ expected: String) throws {
+        func checkAction(_ expected: String, for target: Appointment) throws {
             let host = NSHostingView(rootView:Workspace(desk:desk))
             let size = host.fittingSize
             let window = NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:.borderless,backing:.buffered,defer:false)
@@ -921,7 +921,7 @@ final class InvestigationFlowTests: XCTestCase {
             XCTAssertLessThanOrEqual(size.height,740)
             let controls = buttons(host).filter { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
             let frames = controls.map { host.convert($0.bounds,from:$0) }
-            XCTAssertEqual(desk.joinLabel(event),expected)
+            XCTAssertEqual(desk.joinLabel(target),expected)
             // SwiftUI draws its button text separately. Press the trailing control
             // directly under the tab bar and check the actual URL it dispatches.
             let top = frames.map(\.midY).min() ?? 0
@@ -931,20 +931,37 @@ final class InvestigationFlowTests: XCTestCase {
             let count = opened.count
             controls[index].performClick(nil)
             XCTAssertEqual(opened.count,count + 1)
-            XCTAssertEqual(opened.last,event.joinURL)
+            XCTAssertEqual(opened.last,target.actionURL)
         }
         XCTAssertTrue(opened.isEmpty)
         for (index,surface) in Desk.Surface.allCases.enumerated() {
             desk.surface = surface
-            try checkAction(index == 0 ? "Join" : "Rejoin")
+            try checkAction(index == 0 ? "Join" : "Rejoin",for:event)
+            XCTAssertEqual(desk.surface,surface)
+        }
+        let invite = Appointment(title:"Planning",start:event.start,end:event.end,
+                                 calendarInvite:"https://www.google.com/calendar/event?eid=syntheticToken")
+        desk.readAgenda = { _ in [invite,event] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.meetingCues.first?.event,event)
+        desk.readAgenda = { _ in [invite] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        for surface in Desk.Surface.allCases {
+            desk.surface = surface
+            try checkAction("Open invite",for:invite)
             XCTAssertEqual(desk.surface,surface)
         }
         XCTAssertEqual(desk.draft,"Keep these notes")
+        desk.readAgenda = { _ in [event] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
         desk.reset()
         desk.surface = .live
         desk.finishCall()
         XCTAssertTrue(desk.ended)
-        try checkAction("Rejoin")
+        try checkAction("Rejoin",for:event)
         XCTAssertNil(desk.audio.status)
     }
 

@@ -66,6 +66,47 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testGoogleCalendarInviteIsSeparateFromJoinAndContext() throws {
+        let invite = "https://www.google.com/calendar/event?eid=syntheticCalendarToken_1&ctz=America/Chicago"
+        let row = event.merging(["url":invite,"description":"Agenda " + invite]) { $1 }
+        let result = try XCTUnwrap(ConnectedSources.events([row]).first)
+        let plain = try XCTUnwrap(ConnectedSources.events([event.merging(["description":"Agenda"]) { $1 }]).first)
+        XCTAssertNotEqual(result,plain)
+        XCTAssertNil(result.joinURL)
+        XCTAssertEqual(result.inviteURL?.absoluteString,invite)
+        XCTAssertEqual(MeetingContext.agenda(result),MeetingContext.agenda(plain))
+        XCTAssertEqual(Appointment.schedule([plain,result],at:result.start),[result])
+        XCTAssertEqual(Appointment.schedule([result,plain],at:result.start),[result])
+        let meet = "https://meet.google.com/abc-defg-hij"
+        let video = try XCTUnwrap(ConnectedSources.events([row.merging(["location":meet]) { $1 }]).first)
+        XCTAssertEqual(video.actionURL?.absoluteString,meet)
+        for pair in [[video,result],[result,video]] {
+            XCTAssertEqual(Appointment.schedule(pair,at:result.start),[video])
+        }
+        let active = Appointment(title:result.title,start:result.start,end:result.end + 60)
+        for pair in [[active,result],[result,active]] {
+            XCTAssertEqual(Appointment.schedule(pair,at:result.end,grace:Appointment.joinGrace),[active])
+        }
+    }
+
+    func testInviteMustBeAnEventURLFromGoogleCalendar() throws {
+        let suffix = "/calendar/event?eid=example"
+        let valid = "https://www.google.com" + suffix
+        for link in ["https://www.google.com/calendar/event?eid=","http://www.google.com" + suffix,
+                     "https://www.google.com.invalid" + suffix,"https://www.google.com:443" + suffix,
+                     "https://user@www.google.com" + suffix,"https://www.google.com/url?eid=example",
+                     valid + "&ctz=Other/Invalid",valid + "&ctz=America/Chicago&next=redirect",
+                     valid + "#fragment",valid + "&next=external",valid + "&eid=other",valid + "%26next",
+                     valid + String(repeating:"X",count:1024),"https://meet.google.com/abc-defg-hij"] {
+            let row = event.merging(["url":link]) { $1 }
+            XCTAssertNil(try XCTUnwrap(ConnectedSources.events([row]).first).actionURL)
+        }
+        let text = event.merging(["description":valid,"location":valid,"hangout_link":valid]) { $1 }
+        XCTAssertNil(try XCTUnwrap(ConnectedSources.events([text]).first).actionURL)
+        let hidden = event.merging(["url":valid,"visibility":"private"]) { $1 }
+        XCTAssertTrue(ConnectedSources.events([hidden]).isEmpty)
+    }
+
     func testScheduleHasIndependentDayWindowAndPrefersJoinableDuplicate() throws {
         let a = try XCTUnwrap(ConnectedSources.events([event]).first)
         let now = a.start

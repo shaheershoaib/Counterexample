@@ -78,7 +78,10 @@ public struct Appointment: Equatable {
     public let start, end: Date
     public let notes: String
     public let joinURL: URL?
-    public init(title: String, start: Date, end: Date, notes: String = "", joinURL: URL? = nil, location: String = "") {
+    public let inviteURL: URL?
+    public var actionURL: URL? { joinURL ?? inviteURL }
+    public init(title: String, start: Date, end: Date, notes: String = "", joinURL: URL? = nil,
+                location: String = "", calendarInvite: String? = nil) {
         let label = Self.clean(String(title.prefix(500)))
         self.title = label.isEmpty ? "Meeting" : String(label.prefix(140))
         self.start = start
@@ -86,6 +89,13 @@ public struct Appointment: Equatable {
         let text = String(notes.prefix(5000))
         self.notes = Self.clean(text)
         self.joinURL = joinURL.flatMap(Self.validated) ?? Self.link(in:String(location.prefix(2048))) ?? Self.link(in:text)
+        self.inviteURL = calendarInvite.flatMap { raw in
+            guard raw.utf8.count <= 1200, let link = raw.wholeMatch(of:
+                #/https://www\.google\.com/calendar/event\?eid=[A-Za-z0-9_-]{1,1024}={0,2}(?:&ctz=([A-Za-z0-9_+/-]{1,80}))?/#)
+            else { return nil }
+            if let zone = link.1, !TimeZone.knownTimeZoneIdentifiers.contains(String(zone)) { return nil }
+            return URL(string:raw,encodingInvalidCharacters:false)
+        }
     }
 
     public static func visibleTitle(_ title: String) -> Bool {
@@ -147,7 +157,9 @@ public struct Appointment: Equatable {
                 let previous = selected[index]
                 if (previous.end > date) != (item.end > date) {
                     if item.end > date { selected[index] = item }
-                } else if previous.joinURL == nil && item.joinURL != nil { selected[index] = item }
+                } else if previous.joinURL == nil && (item.joinURL != nil || (previous.inviteURL == nil && item.inviteURL != nil)) {
+                    selected[index] = item
+                }
             } else { selected.append(item) }
         }
         return selected.sorted { ($0.start,$0.title) < ($1.start,$1.title) }

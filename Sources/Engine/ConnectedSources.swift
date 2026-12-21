@@ -121,7 +121,7 @@ public enum ConnectedSources {
                   let end = formatter.date(from:event["end"] as? String ?? "") else { return nil }
             return Appointment(title:name,start:start,end:end,notes:event["description"] as? String ?? "",
                                joinURL:(event["hangout_link"] as? String).flatMap { URL(string:$0) },
-                               location:event["location"] as? String ?? "")
+                               location:event["location"] as? String ?? "",calendarInvite:event["url"] as? String)
         }
     }
 

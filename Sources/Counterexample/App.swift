@@ -101,7 +101,9 @@ final class MeetingReminderPanel: NSPanel {
         copy.orientation = .vertical
         copy.alignment = .leading
         copy.spacing = 3
-        joinButton.isHidden = events.count != 1 || events.first?.joinURL == nil
+        if events.count == 1, let event = events.first, let label = desk.joinLabel(event) {
+            joinButton.title = label
+        } else { joinButton.isHidden = true }
         joinButton.target = self
         joinButton.action = #selector(join)
         let dismiss = NSButton(title:"Dismiss",target:self,action:#selector(dismissReminder))
@@ -253,7 +255,8 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 menu.addItem(withTitle:name + " · No link",action:nil,keyEquivalent:"").isEnabled = false
                 continue
             }
-            let row = menu.addItem(withTitle:label + " " + name,action:#selector(joinMeeting(_:)),keyEquivalent:"")
+            let title = label + (event.joinURL == nil ? " · " : " ") + name
+            let row = menu.addItem(withTitle:title,action:#selector(joinMeeting(_:)),keyEquivalent:"")
             row.target = self
             row.representedObject = event
             row.toolTip = event.menuName
