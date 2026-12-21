@@ -137,12 +137,17 @@ public struct Appointment: Equatable {
         schedule(events,at:date).filter { $0.start <= date }
     }
 
-    public static func schedule(_ events: [Self], at date: Date) -> [Self] {
+    public static let joinGrace: TimeInterval = 15 * 60
+
+    public static func schedule(_ events: [Self], at date: Date, grace: TimeInterval = 0) -> [Self] {
         var selected: [Self] = []
-        for item in events where item.start < date + 86400 && date < item.end &&
+        for item in events where item.start < date + 86400 && date < item.end + grace &&
             item.end > item.start && item.end.timeIntervalSince(item.start) <= 8 * 3600 {
             if let index = selected.firstIndex(where: { $0.title == item.title && $0.start == item.start }) {
-                if selected[index].joinURL == nil && item.joinURL != nil { selected[index] = item }
+                let previous = selected[index]
+                if (previous.end > date) != (item.end > date) {
+                    if item.end > date { selected[index] = item }
+                } else if previous.joinURL == nil && item.joinURL != nil { selected[index] = item }
             } else { selected.append(item) }
         }
         return selected.sorted { ($0.start,$0.title) < ($1.start,$1.title) }

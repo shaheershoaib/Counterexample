@@ -51,7 +51,7 @@ enum MeetingMonitor {
     static func localEvents(at now: Date, upcoming: Bool = false) -> [Appointment] {
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return [] }
         let store = EKEventStore()
-        let predicate = store.predicateForEvents(withStart: now.addingTimeInterval(-120),
+        let predicate = store.predicateForEvents(withStart: now - (upcoming ? Appointment.joinGrace : 120),
                                                  end: now.addingTimeInterval(upcoming ? 86400 : 120), calendars: nil)
         return store.events(matching: predicate).compactMap { event in
             guard !event.isAllDay, event.status != .canceled, event.availability != .free,

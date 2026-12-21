@@ -2,6 +2,33 @@ import SwiftUI
 import Engine
 import UniformTypeIdentifiers
 
+struct MeetingCountdown: Equatable {
+    let event: Appointment
+    let minutes: Int
+
+    var remaining: String {
+        minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+}
+
+struct MeetingCue: Equatable {
+    enum Phase: String { case soon = "Starting soon", current = "Now", recent = "Recently ended" }
+    let event: Appointment
+    let phase: Phase
+    var priority: Int {
+        if phase == .recent { return 3 }
+        if event.joinURL == nil { return 2 }
+        return phase == .soon ? 0 : 1
+    }
+}
+
+// Match the calendar's deduplication key without retaining notes or links.
+struct Occurrence: Hashable {
+    let title: String
+    let start: Date
+    init(_ event: Appointment) { title = event.title; start = event.start }
+}
+
 @MainActor
 final class Desk: ObservableObject {
     let check = Investigation()
@@ -314,6 +341,14 @@ final class Desk: ObservableObject {
     @Published var callPrompt: String?
     @Published var appointment: Appointment?
     @Published var agenda: [Appointment] = []
+    @Published var nextMeeting: MeetingCountdown?
+    @Published var meetingCues: [MeetingCue] = []
+    @Published var meetingReminder: [Appointment] = []
+    @Published var joined: [Occurrence:Date] = [:]
+    var nextCallEvent: (occurrence: Occurrence, expires: Date)?
+    var detectedEvent: Occurrence?
+    var reminded: [Occurrence:Date] = [:]
+    var agendaNow: () -> Date = Date.init
     @Published var agendaStatus = ""
     @Published var loadingAgenda = false
     var agendaTask: Task<Void,Never>?
@@ -405,6 +440,7 @@ final class Desk: ObservableObject {
         callPrompt = nil
         cancelLookups()
         client = nil
+        detectedEvent = nil
         appointment = nil
         choices = []
         project = nil

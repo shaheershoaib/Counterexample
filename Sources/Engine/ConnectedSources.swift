@@ -129,7 +129,7 @@ public enum ConnectedSources {
         let client = try Reader()
         defer { client.close() }
         let format = ISO8601DateFormatter()
-        let data = try client.read(.calendar,["time_min":format.string(from:date.addingTimeInterval(-60)),
+        let data = try client.read(.calendar,["time_min":format.string(from:date - (upcoming ? Appointment.joinGrace : 60)),
                                                "time_max":format.string(from:date.addingTimeInterval(upcoming ? 86400 : 120)),
                                                "max_results":upcoming ? 50 : 20])
         guard let list = data["events"] as? [[String:Any]] else { throw Reader.Failure.invalid }

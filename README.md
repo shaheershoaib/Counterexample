@@ -42,6 +42,18 @@ Project and service names narrow the results. With no clear name, Check prioriti
 
 Each run reads at most 100 Railway projects and six environments, plus three Vercel teams and six pages. Calls time out after five seconds within a fourteen-second budget. Partial or unavailable means some scopes were skipped or could not be read. Verify the account in the CLI, then run Check again. Click **Clear** to cancel. No credentials, logs, environment variable values or source code are requested from hosting providers.
 
+### Join or rejoin a meeting
+
+Keep Counterexample running with call detection on. About two minutes before a scheduled meeting, a quiet reminder appears for up to 15 seconds. It shows the start time without the meeting title or link. Choose **Join** or dismiss it. Meetings starting together share a reminder. This is a window from Counterexample that leaves your work in focus. It needs no macOS notification permission and stays out of Notification Center.
+
+The menu bar shows the next meeting name and time remaining, for example **Design review · 3h 12m**. The name is visible when sharing your whole screen. Hover for the full title and start time. Click the name for **Join** or **Rejoin** on any meeting with a supported link in the next 24 hours, even before the reminder. Click the icon to show or hide Counterexample. Right-click either part for all controls, including when **Call** or **Listening** takes priority.
+
+You can also join from **Live**, **Check** or **Memory**. Use the calendar button to choose between overlapping events or refresh the list. Opening a meeting link leaves your current tab and draft alone. Listening still requires a separate choice.
+
+If you open another link during a call, the countdown stays beside **Call** or **Listening**. The link alone does not end the current session. On a newly detected call, Counterexample only matches the meeting you opened if it is currently scheduled. Use **Check calendar** once an early meeting starts. If both calls use the same app without a gap, end the first meeting before switching clients.
+
+Arriving late or returning after leaving? **Join** stays available through the meeting and for 15 minutes after its scheduled end, provided the latest calendar still lists a supported link. **Rejoin** means this run of Counterexample already opened the link or matched a detected call to that meeting. Dismissing a reminder leaves the link available. **Pause call detection** clears the agenda and stops reminders until you resume.
+
 ### On your next call
 
 1. Open Counterexample. Click the speech bubble in the menu bar to open or hide it. After the first launch of a new version the panel stays closed at startup. Select **Open at login** in the three-dot menu if you want it available after signing in.
@@ -93,7 +105,7 @@ Detected sessions stop listening and clear active sources on a confirmed app swi
 ## What is read
 
 - The signed-in GitHub CLI supplies up to 100 recently pushed repositories. The app uses their names for matching. It skips forks, archives and conflicting owners when selecting recent pull requests. Duplicate names across owners are excluded. Optional **Include local projects** reads selected project guides and Markdown notes from a folder you pick, for this run only.
-- While detection is on, Live reads the next 24 hours from the primary Google Calendar via the installed Codex CLI every five minutes. The calendar button shows the same agenda from any tab and offers a refresh. The app can fall back to a previously authorized local calendar. Private Google events and generic busy placeholders are excluded. Local calendars may expose titled private meetings. Only a current event can supply meeting context. **Join** opens a recognized HTTPS link for Zoom, Google Meet, Teams, Slack or Webex when clicked. No automatic joining or recording. With no project match, the meeting title and filtered agenda can still help. A distinctive project name in a typed or spoken turn can also trigger a match.
+- While detection is on, Live reads the past 15 minutes and the next 24 hours from the primary Google Calendar via the installed Codex CLI every five minutes. The calendar button shows the same agenda from any tab and offers a refresh. The app can fall back to a previously authorized local calendar. Private Google events and generic busy placeholders are excluded. Local calendars may expose titled private meetings. Only a current event can supply meeting context. **Join** opens a recognized HTTPS link for Zoom, Google Meet, Teams, Slack or Webex when clicked. No automatic joining or recording. With no project match, the meeting title and filtered agenda can still help. A distinctive project name in a typed or spoken turn can also trigger a match.
 - Matching can send a short project keyword to the signed-in search providers. Slack searches joined channels and excludes direct messages. Calendar looks for earlier related descriptions. Granola history requires an authorized connector with compatible results. You can still paste a Granola transcript. GitHub reads use the account already active in the CLI. Missing tools or permissions reduce coverage.
 - The app uses a short-lived read-only Codex app-server thread for connector calls. These connector calls are separate from explicit cloud reviews. The CLI and services have their own data and logging policies. The app requests on-device US English speech recognition and keeps full source documents in memory. It does not send transcripts as search queries, save recordings, send messages or write to project services. Clipboard copies live outside the session.
 
@@ -105,7 +117,7 @@ If a Codex review fails or times out, open **View requests** to check what was a
 
 If the shortcut fails, check the keyboard button in Check. Verify Accessibility access, try Services or paste instead. Reopen Counterexample after changing permissions. Use **Text only** for unexpected project matches. Quit to unregister the shortcut. Report persistent failures to the personal project using a fictional example.
 
-1. If no call appears, check the speech bubble for paused detection. Try **Check calendar** or type a turn.
+1. If no reminder appears, check for paused detection and refresh the calendar. Reminders appear once per meeting while the app runs and only before the start. If you missed one, look under the calendar button. A meeting needs a recognized link for **Join**. If no call appears, try **Check calendar** or type a turn.
 2. If context is missing, inspect **Evidence** and **Project**. Check that the intended GitHub CLI and Codex accounts are signed in.
 3. If no voice question appears, check **Transcript**, the audio source and macOS Speech Recognition, Microphone or System Audio Recording permissions.
 4. If the wrong context appears, clear sources or end the session. Quit to stop all activity. Return to a prior local build if necessary.

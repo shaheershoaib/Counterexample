@@ -757,6 +757,58 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testJoinActionInEveryWorkspaceAndRejoinAfterDeparture() async throws {
+        _ = NSApplication.shared
+        let desk = desk(), now = Date()
+        let event = Appointment(title:"Design review",start:now - 300,end:now + 600,
+                                joinURL:URL(string:"https://meet.google.com/abc-defg-hij"))
+        var opened: [URL] = []
+        desk.readAgenda = { _ in [event] }
+        desk.openMeeting = { opened.append($0); return true }
+        desk.manual = true
+        desk.draft = "Keep these notes"
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        func buttons(_ view: NSView) -> [NSButton] {
+            view.subviews.compactMap { $0 as? NSButton } + view.subviews.flatMap(buttons)
+        }
+        func checkAction(_ expected: String) throws {
+            let host = NSHostingView(rootView:Workspace(desk:desk))
+            let size = host.fittingSize
+            let window = NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:.borderless,backing:.buffered,defer:false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(size.width,desk.surface == .memory ? 844 : 536,accuracy:1)
+            XCTAssertLessThanOrEqual(size.height,740)
+            let controls = buttons(host).filter { $0.isEnabled && !$0.isHiddenOrHasHiddenAncestor }
+            let frames = controls.map { host.convert($0.bounds,from:$0) }
+            XCTAssertEqual(desk.joinLabel(event),expected)
+            // SwiftUI draws its button text separately. Press the trailing control
+            // directly under the tab bar and check the actual URL it dispatches.
+            let top = frames.map(\.midY).min() ?? 0
+            let index = try XCTUnwrap(frames.firstIndex {
+                (30...60).contains($0.midY - top) && $0.midX > size.width - 90
+            },"Missing \(expected) on \(desk.surface)")
+            let count = opened.count
+            controls[index].performClick(nil)
+            XCTAssertEqual(opened.count,count + 1)
+            XCTAssertEqual(opened.last,event.joinURL)
+        }
+        XCTAssertTrue(opened.isEmpty)
+        for (index,surface) in Desk.Surface.allCases.enumerated() {
+            desk.surface = surface
+            try checkAction(index == 0 ? "Join" : "Rejoin")
+            XCTAssertEqual(desk.surface,surface)
+        }
+        XCTAssertEqual(desk.draft,"Keep these notes")
+        desk.reset()
+        desk.surface = .live
+        desk.finishCall()
+        XCTAssertTrue(desk.ended)
+        try checkAction("Rejoin")
+        XCTAssertNil(desk.audio.status)
+    }
+
     func testExpandedAssessmentFitsAlongsideMeetingControls() async throws {
         let desk = desk(), run = desk.models.live
         desk.manual = true
