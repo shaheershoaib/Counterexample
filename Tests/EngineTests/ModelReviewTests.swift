@@ -100,6 +100,8 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(request.contains("new endpoint"))
                 XCTAssertTrue(request.contains("plan"))
                 XCTAssertTrue(request.contains("simulated"))
+                XCTAssertTrue(request.contains("where the records come from"))
+                XCTAssertTrue(request.contains("what someone could show"))
                 XCTAssertTrue(request.contains(source))
                 XCTAssertEqual(request.components(separatedBy:claim).count,2)
             }
@@ -343,6 +345,18 @@ final class ModelReviewTests: XCTestCase {
         XCTAssertEqual(try parse(comparison,reason),comparison)
         XCTAssertThrowsError(try parse(String(repeating:"example ",count:30),reason))
         XCTAssertThrowsError(try parse(spoken,reason + String(repeating:"a",count:900)))
+    }
+
+    func testLiveKeepsRepeatedVerifiedLabelsInTheReasonOnly() throws {
+        let reason = "The proposed service adds a team total [R3]."
+        let line = "The plan calls for the existing service to also return team totals"
+        func parsed(_ suffix: String, _ proof: String) throws -> String? {
+            try ModelReview.liveAssessment("SAY: \(line)\(suffix)\n\(proof)",citations:[],work:["[R2]","[R3]"]).line
+        }
+        XCTAssertEqual(try parsed(" [R3].",reason),line + ".")
+        XCTAssertThrowsError(try parsed(" [R2].",reason))
+        XCTAssertThrowsError(try parsed(" [R9].","The service provides team totals [R9]."))
+        XCTAssertThrowsError(try parsed(" [R3] for each person.",reason))
     }
 
     func testLiveLineRequiresSafeWordingAndGroundedReason() throws {

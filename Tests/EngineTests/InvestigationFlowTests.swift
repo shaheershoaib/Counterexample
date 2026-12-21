@@ -82,6 +82,8 @@ final class InvestigationFlowTests: XCTestCase {
                 try await settle(run)
                 XCTAssertEqual(prompts.count,1)
                 XCTAssertTrue(prompts.first?.contains("[R2] \(trace) · \(detail)") == true)
+                XCTAssertTrue(run.sources.last?.contains("Screen: Seat availability. It already received a count of available seats.") == true)
+                XCTAssertTrue(prompts.first?.contains("Cite [R2] for the screen and plan") == true)
                 XCTAssertEqual(run.sources.count,2)
                 if kind == "no contract change" {
                     XCTAssertTrue(run.quiet)

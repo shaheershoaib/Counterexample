@@ -518,9 +518,9 @@ final class ReviewRun: ObservableObject {
                        let change = changes.byScreenSource[title], material.currentSources(),
                        detail.hasPrefix("Existing screen query links to GET ") {
                         let label = "[R\(sources.count + 1)]"
-                        let record = "\(label) \(title) · \(detail)"
+                        let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
                         let guidance = """
-                        For estimates, grant the quick edit. Explain what the prototype already supplied or simulated and what the plan calls for in the real app. Name only the documented kind of endpoint and its job. Leave out alternatives. Never infer deployment. In the reason, give the screen, the actual edit and any decision the plan leaves open. Cite \(label) for the linked facts and the matching edit label for the edit.
+                        Answer in two short sentences. For an estimate, grant the quick edit. Explain what the prototype already provided and which work the timing misses. Give the documented kind of endpoint and its job when relevant. Never infer deployment. For readiness, lead with direct evidence about the exact action and its outcome. Prefer a demonstrated failure over a possible risk. In the example, show what a listener could observe and what it leaves undecided. Cite \(label) for the screen and plan. Cite any control separately. The edit is already shown below the example. Cite its label only if you repeat its exact Action phrase.
                         """
                         if ModelReview.shareable(record), !settings.containsKey(in:record),
                            preview.count + record.count + guidance.count + 2 <= 8000 {

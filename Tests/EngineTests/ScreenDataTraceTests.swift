@@ -215,6 +215,30 @@ extension WorkEvidenceTests {
         XCTAssertFalse(facts.contains("simulated role") || facts.contains("Viewing as"))
     }
 
+    func testPrototypeRouteDoesNotMakeItsRecordsFictional() async throws {
+        try fixture(repos[0],files:[
+            "demo/sales.tsx":"import { list } from '@/lib/api/sales';\nconst n = data.capacity;",
+            "demo/lib/api/sales.ts":"// Routes are prototype fakes. The records come from the warehouse."
+        ])
+        for live in [true,false] {
+            let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:live)
+            let facts = result.records.map { $0.1 }.joined()
+            XCTAssertTrue(facts.contains("fake routes"),facts)
+            XCTAssertFalse(facts.contains("mock API data"),facts)
+        }
+    }
+
+    func testDocumentedMockDataRemainsDistinctFromAPrototypeRoute() async throws {
+        try fixture(repos[0],files:[
+            "demo/sales.tsx":"import { list } from '@/lib/api/sales';\nconst n = data.capacity;",
+            "demo/lib/api/sales.ts":"// This example uses mock data."
+        ])
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:true)
+        let facts = result.records.map { $0.1 }.joined()
+        XCTAssertTrue(facts.contains("mock API data"),facts)
+        XCTAssertFalse(facts.contains("fake routes"),facts)
+    }
+
     func testSwitchMentionAloneDoesNotProveAnActiveControl() async throws {
         try fixture(repos[0],files:[
             "demo/sales.tsx":"import { list } from '@/lib/api/sales';\nconst n = data.capacity;",

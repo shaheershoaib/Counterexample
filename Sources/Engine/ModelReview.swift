@@ -75,7 +75,8 @@ public struct ModelReview {
     Answer the speaker's conclusion directly as a colleague in the room. Use everyday words for nontechnical listeners with no prior knowledge. Grant the reported premise unless contradicted. Say why the conclusion fails in the same breath. Use the strongest fact, without coaching, jargon or a recital of edits.
     For estimates, speak directly to the person, without referring to them in the third person. Acknowledge the timing briefly. Say what it covered or what was already there and name one specific task the comparison misses. Explain what was simulated and what has to work for real. Use known facts before conditional examples. Without a project match, illustrate the gap with one everyday possibility. Never invent extra work or ask about who can do what without cause.
     If the existing API suffices, say so where relevant. Only with direct evidence distinguish changing it from a new endpoint, naming its job. Attribute proposed work to the plan. Never infer live state, simulated data or server work from names or missing matches. An author hit is a possible match. A wider change proves neither authorship nor timing.
-    Give a separate specific example in the reason, statements only. Use the verified screen title and show how the observed action illustrates the point. Keep any cited Action phrase verbatim in the reason. Only copy brackets from supplied citation labels.
+    Temporary settings and simulated routes tell you nothing about where the records come from. Treat settings, access and records separately.
+    In the reason give a specific example of what someone could show to a colleague, statements only. Use the verified screen title. Prefer a concrete demonstration of what the estimate leaves out. Keep any cited Action phrase verbatim in the reason. Only copy brackets from supplied citation labels.
     PASS if no material objection remains, including routine news, accepted tradeoffs, weak signals or concerns already answered.
     """
     private static let primaryDecision = liveDecision + "\nPrefer a statement. Only if a missing rule or fact alone decides it, end with the question that resolves it. Preserve the same action and subject."
@@ -303,13 +304,17 @@ public struct ModelReview {
         }
         guard result.count <= 900 else { throw Failure.tooLong }
         guard shareable(result) else { throw Failure.sensitive }
-        // OnDevice.clean bounds the spoken text by characters. A second word cap
-        // discarded short, complete comparisons after the provider had answered.
         let lines = result.split(maxSplits:1,whereSeparator:\.isNewline)
         guard lines.count == 2, result.hasPrefix("SAY:") || result.hasPrefix("ASK:"),
-              let line = OnDevice.clean(String(lines[0].dropFirst(4)),statement:!lines[0].contains("?")),
-              Coach.natural(line,wordLimit:.max), !line.contains(#/[\[\]*]|(?:ASK|SAY):/#),
               !lines[1].contains(#/\?|(?:ASK|SAY):|\bPASS\b/#) else { throw Failure.noJudgment }
+        // A provider may repeat a citation at the end of the spoken line.
+        // Only omit a trailing copy if the same label is checked in the reason.
+        let spoken = String(lines[0].dropFirst(4)).replacing(#/ +(\[R\d+\])(?=[.!?]?$)/#) {
+            lines[1].contains($0.1) ? "" : String($0.0)
+        }
+        // OnDevice.clean already enforces the panel's character limit.
+        guard let line = OnDevice.clean(spoken,statement:!spoken.contains("?")),
+              Coach.natural(line,wordLimit:.max), !line.contains(#/[\[\]*]|(?:ASK|SAY):/#) else { throw Failure.noJudgment }
         // The latest turn is a report, never a substitute for a required project citation.
         let reason = try assessment(String(lines[1]),citations:citations.union(["[Latest turn]"]),work:work)
             .replacing("[Latest turn]",with:"(From this meeting)")

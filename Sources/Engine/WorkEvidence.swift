@@ -621,7 +621,8 @@ public enum WorkEvidence {
                     !$0.contains(#/\b(?:no|not|never|without|replaces?|replaced|formerly|previously|removed|instead|unlike|obsolete|deprecated)\b/#)
                 }
                 let temporary = notes.contains { $0.contains(#/\b(?:in[- ]memory|memory only|own memory|reset demo|temporary storage)\b/#) }
-                let demo = notes.contains { $0.contains(#/\b(?:proto-fake|prototype|mock data|fake route)\b/#) }
+                let demo = notes.contains { $0.contains(#/\b(?:proto-fake|prototype|fake routes?)\b/#) }
+                let mockData = notes.contains { $0.contains(#/\b(?:mock data|fixture data|mock responses?)\b/#) }
                 let supported: Set<String> = ["save","create","update","move","change","transfer","undo","cancel","approve","reject","delete","reset","assign","send","archive","restore","submit","publish","edit","skip","merge","reassign","schedule","withdraw","refund","return","reopen"]
                 let qualifiers = Set(["admin","manager","owner","supervisor","user","agent","guest","staff","team"])
                     .union(path.lowercased().split(whereSeparator:{ !$0.isLetter }).map(String.init))
@@ -633,7 +634,8 @@ public enum WorkEvidence {
                 }).sorted().prefix(6)
                 var fact = "\(description). Added \(path) with \(methods.sorted().joined(separator:", "))."
                 if !actions.isEmpty { fact += " Action branches include \(actions.joined(separator:", "))." }
-                if demo { fact += " Header mentions a prototype or simulated data." }
+                if demo { fact += " Header mentions a prototype or fake route." }
+                if mockData { fact += " Header mentions mock data." }
                 if temporary { fact += " Header mentions in memory storage." }
                 if code.contains(#/\b(?:isSupervisor|isAdmin|hasPermission|requirePermission|permission_required|authorize)\b/#) {
                     fact += " Contains a role or permission reference."
@@ -693,7 +695,8 @@ public enum WorkEvidence {
                 let header = banner.contains(#/\b(?:removed|deprecated|formerly|disabled|obsolete|no|replaced|retired|never|without|not (?:a|in|using|used|simulate|simulated|simulating|support|have))\b/#) ? "" : banner
                 var facts = [(live ? "Snapshot only. " : "") + "UI references \(client)"]
                 if header.contains(#/\bprototype\b/#) { facts.append("prototype") }
-                if header.contains(#/\b(prototype fakes?|mock (responses?|data)|fake routes?|fixture data)\b/#) { facts.append("fake or mock API data") }
+                if header.contains(#/\b(?:prototype fakes?|fake routes?)\b/#) { facts.append("fake routes") }
+                if header.contains(#/\b(?:mock (?:responses?|data)|fixture data)\b/#) { facts.append("fake or mock API data") }
                 if header.contains("viewing as") && header.contains("role") {
                     let control = live && header.contains(#/["']viewing as["'] switch/#) ? #" with the "Viewing as" switch"# : ""
                     facts.append("simulated role selection" + control)
