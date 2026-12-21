@@ -53,6 +53,17 @@ final class ModelReviewTests: XCTestCase {
         XCTAssertThrowsError(try ModelReview.assessment("Undecided. [Latest turn]",citations:[],work:[]))
     }
 
+    func testLiveKeepsCorrectionsAtTheEndOfLongTurns() {
+        let earlier = "The festival has paid parking. " + String(repeating:"um ",count:130) + "Correction: visitors park free."
+        for structured in [true,false] {
+            let prompt = ModelReview.preview(claim:"Which price goes on the sign?",evidence:[],
+                conversation:[earlier],live:true,structured:structured)
+            XCTAssertTrue(prompt.contains("Correction: visitors park free."))
+            XCTAssertTrue(prompt.contains("festival"))
+            XCTAssertFalse(prompt.contains(earlier))
+        }
+    }
+
     func testLiveFocusesOnLatestCorrection() throws {
         let start = "We could drop this package."
         let latest = "We only need to change the label."

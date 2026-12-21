@@ -31,19 +31,23 @@ public enum CodexReview {
         }
     }
 
-    static func command(model: String, directory: URL) throws -> Process {
+    static func command(model: String, directory: URL, server: Bool = false) throws -> Process {
         let name = model.isEmpty ? "gpt-6.2-sol" : model
         guard name.wholeMatch(of:#/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}/#) != nil else { throw Failure.settings }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let cli = "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
         // Ignoring user config alone still injects global AGENTS.md. Hide it and disallow helper processes.
-        let profile = """
+        var profile = """
         (version 1)
         (allow default)
         (deny file-read-data file-write* (require-all (require-any (subpath "/Users") (subpath "/Volumes")) (require-not (subpath (param "CODEX")))))
         (deny file-read* (with errno 2) (regex #"/AGENTS([.]override)?[.]md$") (regex #"/[.]codex/(skills|memories|plugins|sessions|hooks|pipeline)(/|$)"))
         (deny process-exec (require-not (literal "\(cli)")))
         """
+        if server {
+            // app-server has no --ignore-user-config. Keep the login, exclude user instructions and integrations.
+            profile += "\n" + #"(deny file-read* (with errno 2) (regex #"/[.]codex/([^/]*[.]toml|rules|instructions|automations)(/|$)"))"#
+        }
         let disabled = ["shell_tool","apps","plugins","multi_agent","hooks","unified_exec","browser_use",
                         "computer_use","image_generation","shell_snapshot","skill_mcp_dependency_install",
                         "memories","goals","view_image","multi_agent_v2","code_mode_host","code_mode","in_app_browser",
@@ -57,10 +61,11 @@ public enum CodexReview {
         task.executableURL = URL(fileURLWithPath:"/usr/bin/sandbox-exec")
         task.currentDirectoryURL = directory
         task.environment = ["HOME":home,"PATH":"/usr/bin:/bin","TMPDIR":directory.path,"LANG":"en_US.UTF-8"]
-        task.arguments = ["-D","CODEX=" + home + "/.codex","-p",profile,cli,"exec","--no-subagents",
+        let mode = server ? ["app-server","--stdio","--strict-config"] : ["exec","--no-subagents",
                           "--model",name,"--strict-config","--json","--ephemeral","--ignore-user-config",
-                          "--sandbox","read-only","--skip-git-repo-check"] +
-            disabled.flatMap { ["--disable",$0] } + config.flatMap { ["-c",$0] } + ["-"]
+                          "--sandbox","read-only","--skip-git-repo-check"]
+        task.arguments = ["-D","CODEX=" + home + "/.codex","-p",profile,cli] + mode +
+            disabled.flatMap { ["--disable",$0] } + config.flatMap { ["-c",$0] } + (server ? [] : ["-"])
         return task
     }
 

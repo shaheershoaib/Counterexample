@@ -62,7 +62,13 @@ final class Desk: ObservableObject {
         self.defaults = defaults
         models = ReviewSettings(defaults:defaults)
         workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
-        models.onEnable = { [weak self] in self?.prepareFolder() }
+        models.onEnable = { [weak self] in
+            guard let self else { return }
+            if self.defaults === UserDefaults.standard, self.models.provider == .codex, self.advising {
+                self.models.live.prepareCodex(parallel:self.models.search == .automatic)
+            }
+            self.prepareFolder()
+        }
         models.live.onWithdraw = { [weak self] in
             self?.preparation?.cancel()
             self?.preparation = nil

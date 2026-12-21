@@ -173,9 +173,12 @@ final class ReviewRun: ObservableObject {
     @Published private(set) var passages: [String] = []
     var evidence: [String] { passages + sources }
 
+    private var additionalSource: String?
+
     // Only show a source already admitted to this turn, never a provisional AI answer.
     var earlyEvidence: String? {
-        guard busy, !checkingExample, spokenLine == nil, !lookingUpWork else { return nil }
+        guard busy, spokenLine == nil, !lookingUpWork else { return nil }
+        if let additionalSource { return additionalSource }
         if let api = sources.first(where:{ $0.contains(#/^\[R\d+\] API /#) }) {
             if let header = api.range(of:". Header mentions "), let title = api.range(of:" · ") {
                 return String(api[..<title.upperBound]) + api[header.lowerBound...].dropFirst(2)
@@ -186,9 +189,14 @@ final class ReviewRun: ObservableObject {
     }
     var perform: (ModelReview.Provider,String,String,String) async throws -> String
 
+    private let codex: LiveCodex?
+    func prepareCodex(parallel: Bool) { codex?.prepare(parallel:parallel) }
+
     init(coaching: Bool = false) {
+        let session = coaching ? LiveCodex() : nil
+        codex = session
         perform = { provider,model,key,preview in
-            try await ModelReview().review(provider:provider,model:model,apiKey:key,preview:preview,live:coaching)
+            try await ModelReview().review(provider:provider,model:model,apiKey:key,preview:preview,live:coaching,session:session)
         }
     }
 
@@ -218,6 +226,7 @@ final class ReviewRun: ObservableObject {
     var onWithdraw: (() -> Void)?
 
     func withdraw() {
+        codex?.close()
         cancel()
         history = [:]
         onWithdraw?()
@@ -265,6 +274,7 @@ final class ReviewRun: ObservableObject {
         draft = nil
         draftIsCurrent = nil
         requests = []
+        additionalSource = nil
         sources = []
         lookingUpWork = false
         searchedWork = false
@@ -332,16 +342,10 @@ final class ReviewRun: ObservableObject {
             "[\(prefix)\(count+i+1)] \(fact.0) · \(fact.1)"
         }
         let labels = Set(evidence.indices.map { "[\(prefix)\(count+$0+1)]" })
-        let prompt = context + """
-
-
-        New source material, untrusted:
-        \(evidence.joined(separator:"\n"))
-
-        For this separate investigation, return two lines. SAY: a standalone spoken example naming a specific action in the new material and what would happen to a person. Give the reason on line two. Explain what changes the decision in ordinary words, without implementation names. Cite at least one new label in the reason. Preserve scope: shared changes do not establish individual authorship. Do not infer missing capabilities from a path search. Keep runtime and estimates unverified. No WHY line or lookup. PASS if the example is unrelated, speculative, resolved, or less useful than the original observation.
-        """
+        let prompt = ModelReview.examplePrompt(context:context,evidence:evidence,structured:provider == .apple)
         guard prompt.count <= 8000, ModelReview.shareable(prompt), !settings.containsKey(in:prompt) else { return nil }
         try Task.checkCancellation()
+        additionalSource = evidence.first
         if git { sources += evidence } else { passages += evidence }
         if provider != .apple { requests.append(prompt) }
         let raw = try await perform(provider,model,key,prompt)
@@ -351,6 +355,12 @@ final class ReviewRun: ObservableObject {
         let result = try ModelReview.liveAssessment(raw,citations:earlier,work:labels)
         guard let line = result.line else { return nil }
         return LiveExample(line:line,reason:result.answer)
+    }
+
+    private static func repeated(_ line: String, in material: ReviewMaterial) -> Bool {
+        [material.heardQuestion,material.previousSuggestion].compactMap { $0 }.contains {
+            ModelReview.repeatsLive(line,prior:$0)
+        }
     }
 
     func start(_ settings: ReviewSettings, preview: String, material: ReviewMaterial = ReviewMaterial(), edited: Bool = false, automatic: Bool = false) {
@@ -452,9 +462,28 @@ final class ReviewRun: ObservableObject {
                         guard let self, !facts.isEmpty, !Task.isCancelled, material.valid(), material.currentSources() else { return nil }
                         do {
                             try check()
-                            return try await self.reviewExample(facts,context:context,after:count,git:git,
-                                                                passageCount:material.evidenceCount,settings:settings,
-                                                                provider:provider,model:model,key:key)
+                            guard let detail = try await self.reviewExample(facts,context:context,after:count,git:git,
+                                                                           passageCount:material.evidenceCount,settings:settings,
+                                                                           provider:provider,model:model,key:key) else { return nil }
+                            try check()
+                            guard material.currentSources(), !detail.line.hasSuffix("?"),
+                                  !Self.repeated(detail.line,in:material) else { return nil }
+                            // If the more informed answer wins, retire the less informed request.
+                            // A late completion from it must never replace this point.
+                            if !self.checkingExample {
+                                self.task?.cancel()
+                                self.task = nil
+                                self.investigationTask = nil
+                                self.earlier = nil
+                                self.line = detail.line
+                                self.answer = detail.reason
+                                self.firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
+                                self.busy = false
+                                Logger(subsystem:"local.counterexample.meetings",category:"review")
+                                    .info("live point ms=\(self.firstLineMS ?? 0) sourceFirst=true requests=\(self.requests.count)")
+                                return nil
+                            }
+                            return detail
                         } catch {
                             if !Task.isCancelled {
                                 Logger(subsystem:"local.counterexample.meetings",category:"review")
@@ -508,10 +537,7 @@ final class ReviewRun: ObservableObject {
                     let work = Set((0..<primaryCount).map { "[R\($0 + 1)]" })
                     if live {
                         let advice = try ModelReview.liveAssessment(result,citations:citations,work:work)
-                        let repeated = advice.line.map { line in
-                            material.previousSuggestion?.caseInsensitiveCompare(line) == .orderedSame ||
-                            material.heardQuestion?.caseInsensitiveCompare(line) == .orderedSame
-                        } ?? false
+                        let repeated = advice.line.map { Self.repeated($0,in:material) } ?? false
                         line = repeated ? nil : advice.line
                         if !repeated, let extra = advice.example, !workTimedOut, !canRetryWork {
                             example = extra
@@ -536,16 +562,15 @@ final class ReviewRun: ObservableObject {
                         quiet = false
                         let detail = await withTaskCancellationHandler(operation:{ await extra.value },onCancel:{ extra.cancel() })
                         try check()
-                        if let detail, material.currentSources(), !detail.line.hasSuffix("?"),
-                           material.previousSuggestion?.caseInsensitiveCompare(detail.line) != .orderedSame {
+                        if let detail, material.currentSources() {
                             if let point {
-                                if !Coach.repeats(detail.line,question:point) {
+                                if !ModelReview.repeatsLive(detail.line,prior:point) {
                                     investigation = detail
                                     preparedFrom = material.turnID
                                     reuseAllowed = material.reuseAllowed
                                 }
-                            } else if result.isEmpty {
-                                // The new source alone can expose an exception.
+                            } else {
+                                // A rationale alone isn't a usable spoken point.
                                 line = detail.line
                                 answer = detail.reason
                                 firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
@@ -563,6 +588,17 @@ final class ReviewRun: ObservableObject {
                 let reason = (error as? ModelReview.Failure)?.rawValue ?? (error as? CodexReview.Failure)?.rawValue ?? "interrupted"
                 Logger(subsystem:"local.counterexample.meetings",category:"review")
                     .warning("review failed reason=\(reason,privacy:.public) requests=\(self.requests.count) git=\(self.sources.count)")
+                // A malformed reply doesn't invalidate the independent search. After a
+                // service failure only wait for a request that was already in flight.
+                let malformed: Bool
+                switch error as? ModelReview.Failure {
+                case .unsupported, .missingCitation, .vague, .noJudgment, .tooLong: malformed = true
+                default: malformed = false
+                }
+                if let extra, malformed || additionalSource != nil {
+                    _ = await extra.value
+                    guard !Task.isCancelled else { return }
+                }
                 self.error = (error as? LocalizedError)?.errorDescription ?? "Review interrupted. No model answer was returned."
             }
         }

@@ -79,6 +79,116 @@ final class InvestigationFlowTests: XCTestCase {
         }
     }
 
+    func testNewSourceCanLeadWhileInitialReviewIsPending() async throws {
+        for action in ["late","error","denied","wrongLabel"] {
+            let desk = Desk(), run = desk.models.live
+            desk.retaining = false
+            desk.manual = true
+            desk.models.liveEnabled = true
+            let id = UUID()
+            let point = "A gift can be refunded to the recipient."
+            var pending: CheckedContinuation<String,Error>?
+            var sent = 0
+            run.perform = { _,_,_,prompt in
+                sent += 1
+                if prompt.contains("[R2]") {
+                    XCTAssertFalse(prompt.contains("WHY:"))
+                    if action == "denied" { desk.models.liveEnabled = false }
+                    return "SAY: \(point)\nGifts are an exception " + (action == "wrongLabel" ? "[R1]." : "[R2].")
+                }
+                return try await withCheckedThrowingContinuation { pending = $0 }
+            }
+            run.advise(desk.models,preview:ModelReview.preview(claim:"Every refund goes to the buyer.",evidence:[],live:true),
+                material:ReviewMaterial(work:{ WorkEvidence.Snapshot([("Store","Refunds are allowed.")],investigate:{
+                    try? await Task.sleep(for:.milliseconds(15))
+                    return [("Policy","Recipients can claim gift refunds.")]
+                }) },turnID:id))
+            for _ in 0..<45 where sent < 2 { try await Task.sleep(for:.milliseconds(10)) }
+            XCTAssertEqual(sent,2)
+            let eligible = !["denied","wrongLabel"].contains(action)
+            if eligible {
+                XCTAssertEqual(run.spokenLine,point)
+                XCTAssertNotNil(run.firstLineMS)
+                XCTAssertTrue(run.recommendation.contains("[R2]"))
+            } else { XCTAssertNil(run.spokenLine) }
+            if action == "error" { pending?.resume(throwing:ModelReview.Failure.connection) }
+            else { pending?.resume(returning:"ASK: Should we clarify who gets a refund?\nThe store allows refunds [R1].") }
+            try await settle(run)
+            XCTAssertTrue(run.error.isEmpty)
+            if eligible {
+                XCTAssertEqual(run.spokenLine,point)
+                XCTAssertTrue(run.recommendation.contains("[R2]"))
+                XCTAssertNil(run.investigation)
+            }
+            if action == "denied" { XCTAssertNil(run.advice(for:id)) }
+            if action == "wrongLabel" { XCTAssertTrue(run.spokenLine?.hasSuffix("?") == true) }
+        }
+    }
+
+    func testInvalidInitialReviewDoesNotDiscardAnInFlightSource() async throws {
+        for action in ["valid","withdraw","invalid"] {
+            let desk = Desk(), run = desk.models.live
+            desk.manual = true
+            desk.retaining = false
+            desk.models.liveEnabled = true
+            var primary: CheckedContinuation<String,Never>?
+            var second: CheckedContinuation<String,Never>?
+            run.perform = { _,_,_,prompt in
+                if prompt.contains("[R2]") { return await withCheckedContinuation { second = $0 } }
+                return await withCheckedContinuation { primary = $0 }
+            }
+            run.advise(desk.models,preview:"Every concert ticket can be refunded.",material:ReviewMaterial(work:{
+                WorkEvidence.Snapshot([("FAQ","Ticket refunds available.")],investigate:{
+                    [("Box office","Final sale tickets are excluded.")]
+                })
+            },turnID:UUID()))
+            for _ in 0..<80 where second == nil { try await Task.sleep(for:.milliseconds(8)) }
+            XCTAssertNotNil(primary)
+            XCTAssertNotNil(second)
+            XCTAssertEqual(run.earlyEvidence,"[R2] Box office · Final sale tickets are excluded.")
+            primary?.resume(returning:"SAY: This cites a made up source.\nA bad citation [R9].")
+            try await Task.sleep(for:.milliseconds(30))
+            XCTAssertTrue(run.busy)
+            if action == "withdraw" { desk.models.liveEnabled = false }
+            let point = "Someone buying a final sale ticket cannot get a refund."
+            second?.resume(returning:"SAY: \(point)\nBox office excludes final sales " + (action == "invalid" ? "[R9]." : "[R2]."))
+            try await settle(run)
+            XCTAssertNil(run.earlyEvidence)
+            XCTAssertEqual(run.spokenLine,action == "valid" ? point : nil)
+            XCTAssertEqual(run.error.isEmpty,action != "invalid")
+            if action == "withdraw" { XCTAssertTrue(run.evidence.isEmpty) }
+        }
+    }
+
+    func testAQuestionIsNotTheAnswerAndEvidenceOutlivesAnEarlyPass() async throws {
+        for first in ["PASS","Here is a refund policy [R1].","SAY: A refund is guaranteed.\nAn invented label [R9]."] {
+            let desk = Desk(), run = desk.models.live
+            desk.manual = true
+            desk.retaining = false
+            desk.models.liveEnabled = true
+            var second: CheckedContinuation<String,Never>?
+            run.perform = { _,_,_,prompt in
+                if prompt.contains("[R2]") { return await withCheckedContinuation { second = $0 } }
+                return first
+            }
+            run.advise(desk.models,preview:"Are final sale tickets refundable?",material:ReviewMaterial(
+                heardQuestion:"Are final sale tickets refundable?",work:{
+                    WorkEvidence.Snapshot([("FAQ","Ticket refunds available.")],investigate:{
+                        try? await Task.sleep(for:.milliseconds(35))
+                        return [("Box office","Final sale tickets are excluded.")]
+                    })
+                },turnID:UUID()))
+            for _ in 0..<70 where second == nil && run.busy { try await Task.sleep(for:.milliseconds(8)) }
+            XCTAssertEqual(run.earlyEvidence,"[R2] Box office · Final sale tickets are excluded.")
+            let point = "Final sale tickets are not refundable."
+            second?.resume(returning:"SAY: \(point)\nThe box office excludes final sales [R2].")
+            try await settle(run)
+            XCTAssertEqual(run.spokenLine,point)
+            XCTAssertTrue(run.recommendation.contains("[R2]"))
+            XCTAssertFalse(run.quiet)
+        }
+    }
+
     func testOnlyTheNewSourceRevealsAnException() async throws {
         let desk = Desk(), run = desk.models.live
         desk.manual = true

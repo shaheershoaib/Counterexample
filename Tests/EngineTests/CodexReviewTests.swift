@@ -10,6 +10,70 @@ final class CodexReviewTests: XCTestCase {
     private let answer = #"{"type":"item.completed","item":{"type":"agent_message","text":"The prototype shows the screen only."}}"#
     private let end = "\n" + #"{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":8}}"#
 
+    func testLiveProcessHasNoToolsOrUserSettings() throws {
+        let task = try CodexReview.command(model:"fictional",directory:FileManager.default.temporaryDirectory,server:true)
+        let args = try XCTUnwrap(task.arguments)
+        XCTAssertTrue(args.contains("app-server"))
+        XCTAssertTrue(args.contains("--stdio"))
+        XCTAssertTrue(args.contains("--strict-config"))
+        XCTAssertFalse(args.contains("exec"))
+        XCTAssertTrue(args.contains("web_search=\"disabled\""))
+        XCTAssertTrue(args.contains { $0.contains("toml") && $0.contains("deny file-read") })
+        XCTAssertTrue(args.contains { $0.contains("deny process-exec") })
+        XCTAssertFalse(args.joined().contains("auth.json"))
+        XCTAssertEqual(Set(task.environment?.keys.map { $0 } ?? []),["HOME","LANG","PATH","TMPDIR"])
+    }
+
+    func testLiveRequiresPrivateFreshThreadAndRequestedModel() throws {
+        let fresh: [String:Any] = ["id":"test","ephemeral":true,"preview":"","turns":[],"path":NSNull(),"forkedFromId":NSNull()]
+        let metadata: [String:Any] = ["thread":fresh,
+            "model":"sample","modelProvider":"openai","approvalPolicy":"never","isolatedDynamicTools":true,
+            "instructionSources":[String](),"sandbox":["type":"readOnly","networkAccess":false] as [String:Any]]
+        XCTAssertEqual(try LiveCodex.thread(metadata,model:"sample"),"test")
+        for (field,value) in [("preview","old content" as Any),("turns",["stale"]),("path","saved"),
+                              ("forkedFromId","another"),("ephemeral",false)] {
+            var unsafe = metadata, thread = fresh
+            thread[field] = value
+            unsafe["thread"] = thread
+            XCTAssertThrowsError(try LiveCodex.thread(unsafe,model:"sample"),field)
+        }
+        for key in metadata.keys {
+            var missing = metadata
+            missing.removeValue(forKey:key)
+            XCTAssertThrowsError(try LiveCodex.thread(missing,model:"sample"))
+        }
+        for (key,value) in [("model","other" as Any),("modelProvider","proxy"),("isolatedDynamicTools",false),
+                            ("instructionSources",["file"]),("thread",["id":"test","ephemeral":false] as [String:Any]),
+                            ("sandbox",["type":"readOnly","networkAccess":true] as [String:Any])] {
+            var unsafe = metadata
+            unsafe[key] = value
+            XCTAssertThrowsError(try LiveCodex.thread(unsafe,model:"sample"))
+        }
+    }
+
+    func testLiveAcceptsOnlyOneFinalAnswerInTheCurrentCompletedTurn() throws {
+        typealias Object = [String:Any]
+        let answer: Object = ["type":"agentMessage","phase":"final_answer","text":"PASS"]
+        func item(_ message:Object) -> Object {
+            ["threadId":"scope","turnId":"current","item":message]
+        }
+        var reply = LiveCodex.Reply(thread:"scope",turn:"current")
+        let done: Object = ["threadId":"scope","turn":["id":"current","status":"completed"]]
+        XCTAssertThrowsError(try reply.receive("turn/completed",done))
+        for bad in [["type":"commandExecution"],["type":"agentMessage","phase":"commentary","text":"PASS"]] {
+            XCTAssertThrowsError(try reply.receive("item/completed",item(bad)))
+        }
+        for key in ["turnId","threadId"] {
+            var wrong = item(answer)
+            wrong[key] = "old"
+            XCTAssertThrowsError(try reply.receive("item/completed",wrong))
+        }
+        XCTAssertNil(try reply.receive("item/completed",item(answer)))
+        XCTAssertThrowsError(try reply.receive("item/completed",item(answer)))
+        XCTAssertThrowsError(try reply.receive("turn/completed",["threadId":"scope","turn":["id":"current","status":"interrupted"]]))
+        XCTAssertEqual(try reply.receive("turn/completed",done),"PASS")
+    }
+
     func testInvocationUsesIsolatedStdinAndNoCredentialEnvironment() throws {
         let task = try CodexReview.command(model:"gpt-test",directory:FileManager.default.temporaryDirectory)
         let args = try XCTUnwrap(task.arguments)
