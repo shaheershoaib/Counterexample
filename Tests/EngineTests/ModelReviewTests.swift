@@ -2,6 +2,24 @@ import XCTest
 @testable import Engine
 
 final class ModelReviewTests: XCTestCase {
+    func testBothLiveOpenersRequireTheDistinctionBeforeTheProof() {
+        for structured in [false,true] {
+            let first = ModelReview.preview(claim:"Every venue should be quick to set up.",
+                evidence:["The crew moved one table."],live:true,structured:structured)
+            let next = ModelReview.examplePrompt(context:first,
+                evidence:["[D1] The room was already set up."],structured:structured)
+            for prompt in [first,next] {
+                XCTAssertTrue(prompt.contains("deciding difference in the opening line"))
+                XCTAssertTrue(prompt.contains("moved one table"))
+                XCTAssertTrue(prompt.contains("Only copy brackets from supplied citation labels"))
+                XCTAssertTrue(prompt.contains("Action phrase verbatim in the reason"))
+                XCTAssertFalse(prompt.contains("Save the supporting detail"))
+            }
+            XCTAssertTrue(next.contains("[D1] The room was already set up."))
+            XCTAssertEqual(first.contains("WHY:"),!structured)
+        }
+    }
+
     func testLiveKeepsAnInferredMatchConditionalInBothReviews() {
         for onDevice in [false,true] {
             let primary = ModelReview.preview(claim:"The last exhibition took minutes to set up. Every venue should be easy.",
