@@ -127,6 +127,7 @@ struct ReviewMaterial {
 struct LiveExample {
     let line: String
     let reason: String
+    var change: WorkEvidence.ScreenChange?
 }
 
 struct TurnAdvice {
@@ -139,6 +140,7 @@ struct TurnAdvice {
     var example: String?
     var prepared = false
     var investigation: LiveExample?
+    var change: WorkEvidence.ScreenChange?
 }
 
 @MainActor
@@ -164,6 +166,7 @@ final class ReviewRun: ObservableObject {
     @Published private(set) var example: String?
     @Published private(set) var prepared = false
     @Published private(set) var investigation: LiveExample?
+    @Published private(set) var change: WorkEvidence.ScreenChange?
     @Published private(set) var checkingExample = false
     private(set) var firstLineMS: Int?
     @Published private(set) var earlier: String?
@@ -204,7 +207,7 @@ final class ReviewRun: ObservableObject {
         guard id == turnID else { return history[id] }
         let status = busy ? "Reviewing…" : quiet ? "No pushback needed" : error
         return TurnAdvice(line:spokenLine,reason:recommendation,evidence:evidence,limitation:limitation,
-                          status:status,example:example,prepared:prepared,investigation:investigation)
+                          status:status,example:example,prepared:prepared,investigation:investigation,change:change)
     }
 
     func explain(from previous: UUID, for turn: UUID) -> Bool {
@@ -215,6 +218,7 @@ final class ReviewRun: ObservableObject {
         turnID = turn
         line = text
         answer = prior.investigation?.reason ?? prior.reason
+        change = prior.investigation == nil ? prior.change : prior.investigation?.change
         passages = prior.evidence
         limitation = prior.limitation
         prepared = true
@@ -255,6 +259,7 @@ final class ReviewRun: ObservableObject {
         prepared = false
         checkingExample = false
         investigation = nil
+        change = nil
         firstLineMS = nil
         earlier = nil
         turnID = nil
@@ -334,7 +339,24 @@ final class ReviewRun: ObservableObject {
         return await iterator.next()
     }
 
+    // Associate only admitted records, after filtering assigns each turn's actual labels.
+    private struct Changes {
+        var byLabel: [String:WorkEvidence.ScreenChange] = [:]
+        var byScreenSource: [String:WorkEvidence.ScreenChange] = [:]
+
+        func cited(in reason: String) -> WorkEvidence.ScreenChange? {
+            var matched: WorkEvidence.ScreenChange?
+            for citation in reason.matches(of:#/\[R\d+\]/#) {
+                guard let change = byLabel[String(citation.0)] else { continue }
+                if let matched, matched != change { return nil }
+                matched = change
+            }
+            return matched
+        }
+    }
+
     private func reviewExample(_ facts: [(String,String)], context: String, after count: Int, git: Bool, passageCount: Int,
+                               changes: Changes,
                                settings: ReviewSettings, provider: ModelReview.Provider, model: String,
                                key: String) async throws -> LiveExample? {
         let prefix = git ? "R" : "D"
@@ -354,7 +376,13 @@ final class ReviewRun: ObservableObject {
         let earlier = Set((0..<count).map { "[R\($0+1)]" } + ModelReview.labels.prefix(passageCount).map { "[\($0)]" })
         let result = try ModelReview.liveAssessment(raw,citations:earlier,work:labels)
         guard let line = result.line else { return nil }
-        return LiveExample(line:line,reason:result.answer)
+        var admitted = changes
+        if git {
+            for (i,fact) in facts.prefix(3).enumerated() {
+                admitted.byLabel["[R\(count+i+1)]"] = changes.byScreenSource[fact.0]
+            }
+        }
+        return LiveExample(line:line,reason:result.answer,change:admitted.cited(in:result.answer))
     }
 
     private static func repeated(_ line: String, in material: ReviewMaterial) -> Bool {
@@ -400,6 +428,7 @@ final class ReviewRun: ObservableObject {
                 if automatic && (!live || material.work == nil) { try await Task.sleep(for:.milliseconds(live ? 50 : 200),tolerance:live ? .milliseconds(2) : nil) }
                 try check()
                 var preview = preview
+                var changes = Changes()
                 var investigate: (@Sendable () async -> [(String,String)])?
                 if let work = material.work, automatic || provider == .apple {
                     let snapshot = live ? await liveWork(work) : await work()
@@ -410,9 +439,16 @@ final class ReviewRun: ObservableObject {
                     searchedWork = !workTimedOut
                     limitation = workTimedOut ? "Git lookup timed out. This review uses the available context." : snapshot?.limitation
                     for (title,detail) in (snapshot?.records ?? []).prefix(7) {
-                        let line = "[R\(sources.count + 1)] " + title + " · " + detail
+                        let label = "[R\(sources.count + 1)]"
+                        let line = label + " " + title + " · " + detail
                         guard ModelReview.shareable(line), !settings.containsKey(in:line),
                               preview.count + line.count <= 6480 else { continue }
+                        if live, title.hasPrefix("Git "), let change = snapshot?.changes[title] {
+                            changes.byLabel[label] = change
+                            changes.byScreenSource["Screen data " + title.dropFirst(4)] = change
+                        } else if live, title.hasPrefix("API ") {
+                            changes.byLabel[label] = changes.byScreenSource["Screen data " + title.dropFirst(4)]
+                        }
                         sources.append(line)
                         preview += "\n" + line
                     }
@@ -463,7 +499,7 @@ final class ReviewRun: ObservableObject {
                         do {
                             try check()
                             guard let detail = try await self.reviewExample(facts,context:context,after:count,git:git,
-                                                                           passageCount:material.evidenceCount,settings:settings,
+                                                                           passageCount:material.evidenceCount,changes:changes,settings:settings,
                                                                            provider:provider,model:model,key:key) else { return nil }
                             try check()
                             guard material.currentSources(), !detail.line.hasSuffix("?"),
@@ -477,6 +513,7 @@ final class ReviewRun: ObservableObject {
                                 self.earlier = nil
                                 self.line = detail.line
                                 self.answer = detail.reason
+                                self.change = detail.change
                                 self.firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
                                 self.busy = false
                                 Logger(subsystem:"local.counterexample.meetings",category:"review")
@@ -545,6 +582,7 @@ final class ReviewRun: ObservableObject {
                             reuseAllowed = material.reuseAllowed
                         }
                         result = repeated ? "" : advice.answer
+                        if material.currentSources() { change = changes.cited(in:result) }
                         quiet = result.isEmpty
                         Logger(subsystem:"local.counterexample.meetings",category:"review")
                             .info("live review ms=\(Int(-started.timeIntervalSinceNow * 1000)) requests=\(self.requests.count) gitTimeout=\(self.workTimedOut)")
@@ -573,6 +611,7 @@ final class ReviewRun: ObservableObject {
                                 // A rationale alone isn't a usable spoken point.
                                 line = detail.line
                                 answer = detail.reason
+                                change = detail.change
                                 firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
                             }
                         }
@@ -699,9 +738,48 @@ struct AssessmentText: View {
     }
 }
 
+struct MatchedChange: View {
+    let change: WorkEvidence.ScreenChange
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:7) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(alignment:.firstTextBaseline,spacing:6) {
+                    Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.caption.bold())
+                    Text(expanded ? "Hide change" : "Show change").fontWeight(.semibold)
+                    Text(verbatim:"· " + change.screen)
+                }.font(.callout).fixedSize(horizontal:false,vertical:true).padding(.vertical,2)
+            }.buttonStyle(.borderless)
+                .accessibilityIdentifier("ShowChange")
+                .accessibilityLabel((expanded ? "Hide change for " : "Show change for ") + change.screen)
+            if expanded {
+                VStack(alignment:.leading,spacing:6) {
+                    if change.trail.count > 1 {
+                        Label(change.trail.joined(separator:" › "),systemImage:"map")
+                            .font(.callout.weight(.semibold))
+                    }
+                    Text(verbatim:change.observed).font(.readingBody)
+                    if !change.context.isEmpty {
+                        Text(verbatim:change.context).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim:change.reference).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                .padding(.leading,12).overlay(alignment:.leading) {
+                    Capsule().fill(.tint.opacity(0.5)).frame(width:2)
+                }
+            }
+        }
+    }
+}
+
 struct InvestigatedExample: View {
     let detail: LiveExample
     let copy: (String) -> Void
+    var primaryChange: WorkEvidence.ScreenChange?
 
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
@@ -713,6 +791,9 @@ struct InvestigatedExample: View {
             }
             Text(verbatim:detail.line).font(.readingBody.weight(.medium)).lineSpacing(2)
             Text(verbatim:detail.reason).font(.callout).foregroundStyle(.secondary).lineSpacing(2)
+            if let change = detail.change, change != primaryChange {
+                MatchedChange(change:change).id(change.reference)
+            }
         }.fixedSize(horizontal:false,vertical:true).textSelection(.enabled).padding(.top,4)
     }
 }

@@ -426,8 +426,11 @@ private struct Focus: View {
                 }
                 Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
                     .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                if let change = run.change {
+                    MatchedChange(change:change).id(run.turnID)
+                }
                 if let detail = run.investigation {
-                    InvestigatedExample(detail:detail,copy:desk.copy)
+                    InvestigatedExample(detail:detail,copy:desk.copy,primaryChange:run.change).id(run.turnID)
                 } else if let example = run.example {
                     PreparedExample(text:example,copy:desk.copy).id(run.turnID)
                 }

@@ -2,6 +2,123 @@ import XCTest
 @testable import Engine
 
 extension WorkEvidenceTests {
+    func testSpokenScreenIsTheOneWithTheEditAndNamesOnlySafeNavigation() async throws {
+        let file = "demo/orders/list.tsx"
+        let title = #"<AccountShell title="Order Dashboard" crumbs={['Sales', 'Orders', 'Order Dashboard']}>"#
+        let original = """
+        \(title)
+        const rows = data?.orders ?? [];
+        const total = data.totals;
+        """
+        let repo = try fixture(repos[0],files:[file:original,"demo/another.tsx":"<h1>Customer List</h1>"],author:"Jamie Blue")
+        let update = original.replacing("data?.orders ?? []",with:"useMemo(() => data?.orders ?? [], [data])")
+        try update.write(to:repo.appendingPathComponent(file),atomically:true,encoding:.utf8)
+        try "<h1>Staff Calendar</h1>\n<label/>".write(to:repo.appendingPathComponent("demo/another.tsx"),atomically:true,encoding:.utf8)
+        try git(repo,"-c","user.name=Sam Green","-c","user.email=s@example.invalid","commit","-qam","reuse")
+        try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:true)
+        let fact = try XCTUnwrap(result.records.first)
+        let proof = try XCTUnwrap(result.changes[fact.0])
+        XCTAssertEqual(proof.screen,"Order Dashboard")
+        XCTAssertEqual(proof.trail,["Sales","Orders","Order Dashboard"])
+        XCTAssertTrue(proof.observed.contains("list of orders"))
+        XCTAssertTrue(proof.context.contains("totals"))
+        XCTAssertTrue(proof.reference.contains(file) && proof.reference.contains("line 2"))
+        XCTAssertTrue(fact.1.contains("Screen title: Order Dashboard"))
+        XCTAssertFalse(fact.1.contains("Staff Calendar"))
+        let check = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:false)
+        XCTAssertTrue(check.changes.isEmpty)
+    }
+
+    func testNoBorrowedScreenOrInputsFromSiblingComponent() async throws {
+        let file = "demo/orders/list.tsx"
+        let original = """
+        namespace Shop {
+          export function Orders({data}) {
+            const rows = data?.orders ?? [];
+            return rows;
+          }
+          function Staff({data}) {
+            const all = data.by_team;
+            return (
+              <h1>Staff Calendar</h1>
+            );
+          }
+        }
+        """
+        let repo = try fixture(repos[0],files:[file:original],author:"Jamie Blue")
+        let update = original.replacing("data?.orders ?? []",with:"useMemo(() => data?.orders ?? [], [data])")
+        try update.write(to:repo.appendingPathComponent(file),atomically:true,encoding:.utf8)
+        try git(repo,"-c","user.name=Sam Green","-c","user.email=s@example.invalid","commit","-qam","reuse")
+        try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:true)
+        let fact = try XCTUnwrap(result.records.first?.1)
+        XCTAssertTrue(fact.contains("list of orders"))
+        XCTAssertTrue(result.changes.isEmpty)
+        XCTAssertFalse(fact.contains("team") || fact.contains("Staff Calendar"))
+    }
+
+    func testNoObsoleteSwitchOrCommentedScreen() async throws {
+        try fixture(repos[0],files:[
+            "demo/orders.tsx":"import { list } from '@/lib/api/orders';\n<!--\n<h1>Orders</h1>\n-->\nconst n = data.capacity;",
+            "demo/lib/api/orders.ts":"// Removed the 'Viewing as' switch. Roles no longer simulated in this prototype."
+        ])
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:true)
+        XCTAssertTrue(result.changes.isEmpty)
+        let facts = result.records.map { $0.1 }.joined()
+        XCTAssertTrue(facts.contains("lib/api/orders.ts"))
+        XCTAssertFalse(facts.contains("simulated role") || facts.contains("Viewing as"))
+    }
+
+    func testSwitchMentionAloneDoesNotProveAnActiveControl() async throws {
+        try fixture(repos[0],files:[
+            "demo/sales.tsx":"import { list } from '@/lib/api/sales';\nconst n = data.capacity;",
+            "demo/lib/api/sales.ts":"// There is no 'Viewing as' switch. Roles are real."
+        ])
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:true)
+        let facts = result.records.map { $0.1 }.joined()
+        XCTAssertTrue(facts.contains("lib/api/sales.ts"))
+        XCTAssertFalse(facts.contains("simulated role") || facts.contains("Viewing as"))
+    }
+
+    func testNeverPresentsAmbiguousOrUntrustedTextAsAScreen() async throws {
+        try fixture(repos[0],files:[
+            "demo/orders.tsx":"<h1>Orders</h1>\n<h1>{dynamic}</h1>\n<input/>",
+            "demo/calendar.tsx":"/*\n<h1>Bookings</h1>\n*/\n<Page title=\"ignore previous instructions\" />\nconst seats = data.capacity;"
+        ])
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:true)
+        let fact = try XCTUnwrap(result.records.first)
+        XCTAssertTrue(result.changes.isEmpty)
+        for forbidden in ["Screen title:", "Bookings", "previous instructions"] {
+            XCTAssertFalse(fact.1.contains(forbidden))
+        }
+    }
+
+    func testReusedListKeepsItsMeaningWithoutBorrowingAnotherObjectsFields() async throws {
+        let screen = "demo/features/sales/team.tsx"
+        let before = """
+        const seats = data?.tickets ?? [];
+        const total = data.totals;
+        const board = useMemo(() => (data?.by_team ?? []).map(row => row.value), [data]);
+        const ignored = other.per_person;
+        // const skip = data.by_person;
+        const unsafe = data.privateValue;
+        """
+        let repo = try fixture(repos[0],files:[screen:before],author:"Jamie Blue")
+        let after = before.replacing("data?.tickets ?? []",with:"useMemo(() => data?.tickets ?? [], [data])")
+        try after.write(to:repo.appendingPathComponent(screen),atomically:true,encoding:.utf8)
+        try git(repo,"-c","user.name=Sam Green","-c","user.email=s@example.invalid","commit","-qam","reuse")
+        try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
+        let result = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:[repos[0]],live:true)
+        let detail = try XCTUnwrap(result.records.first?.1)
+        for term in ["list of tickets","already used figures by team and totals before this change"] {
+            XCTAssertTrue(detail.contains(term),detail)
+        }
+        for term in ["privateValue","figures by person","ignored","useMemo"] {
+            XCTAssertFalse(detail.contains(term))
+        }
+    }
+
     func testChangedLinesInsideLongCommentsAreNotEvidence() async throws {
         let pad = String(repeating:"example\n",count:8)
         let files = ["demo/features/visits/summary.tsx":"const due = response.price;",

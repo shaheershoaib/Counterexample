@@ -31,6 +31,145 @@ final class InvestigationFlowTests: XCTestCase {
 
     private let paired = "SAY: A single order status can hide a partial delivery.\nThe order has only one status [R2].\nWHY: If the first box marks the order delivered, the second box could stop showing as outstanding."
 
+    private let screen = WorkEvidence.ScreenChange(screen:"Seat availability",trail:["Bookings","Seat availability"],
+        observed:"The screen reuses the seat list while the data stays the same.",context:"It already received a count of available seats.",
+        reference:"birch-web @ abcdef12 · bookings/availability.tsx · line 42")
+
+    func testShowChangeOpensAndClosesAtPanelWidth() async throws {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView:MatchedChange(change:screen).frame(width:Workspace.panelWidth - 48))
+        let window = NSWindow(contentRect:NSRect(origin:.zero,size:host.fittingSize),styleMask:.borderless,backing:.buffered,defer:false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func button(_ view: NSView) -> NSButton? {
+            if let button = view as? NSButton { return button }
+            return view.subviews.compactMap(button).first
+        }
+        let collapsed = host.fittingSize
+        let toggle = try XCTUnwrap(button(host))
+        toggle.performClick(nil)
+        try await Task.sleep(for:.milliseconds(40))
+        XCTAssertGreaterThan(host.fittingSize.height,collapsed.height + 40)
+        XCTAssertEqual(host.fittingSize.width,collapsed.width)
+        toggle.performClick(nil)
+        try await Task.sleep(for:.milliseconds(40))
+        XCTAssertEqual(host.fittingSize.height,collapsed.height,accuracy:1)
+    }
+
+    func testShowChangeFollowsTheCitedTurnAndTheFirstAcceptedSource() async throws {
+        for sourceFirst in [false,true] {
+            let desk = Desk(), run = desk.models.live, turn = UUID()
+            desk.retaining = false
+            desk.manual = true
+            desk.models.liveEnabled = true
+            let title = "Git birch-web @ abcdef12"
+            var held: CheckedContinuation<String,Never>?
+            var calls = 0
+            let initial = "SAY: A list of seats might not include new bookings.\nThe list is reused [R1]."
+            let later = "SAY: Two guests might still claim the last seat.\nThe list uses sample seats [R7]."
+            run.perform = { _,_,_,prompt in
+                calls += 1
+                let more = prompt.contains("[R7]")
+                if more != sourceFirst { return await withCheckedContinuation { held = $0 } }
+                return more ? later : initial
+            }
+            run.advise(desk.models,preview:"Booking changes are quick.",material:ReviewMaterial(reuseAllowed:{ true },work:{
+                var sample = WorkEvidence.Snapshot([(title,"The seat list is reused.")] + (1...5).map { ("Note \($0)","Meeting") },
+                    investigate:{ [("Screen data birch-web @ abcdef12","Sample seats")] })
+                sample.changes[title] = self.screen
+                return sample
+            },turnID:turn))
+            for _ in 0..<90 where held == nil || run.spokenLine == nil { try await Task.sleep(for:.milliseconds(8)) }
+            XCTAssertEqual(run.change,screen)
+            held?.resume(returning:sourceFirst ? initial : later)
+            try await settle(run)
+            XCTAssertEqual(run.advice(for:turn)?.change,screen)
+            XCTAssertEqual(run.investigation?.change,sourceFirst ? nil : screen)
+            if !sourceFirst {
+                XCTAssertTrue(run.explain(from:turn,for:UUID()))
+                XCTAssertEqual(run.change,screen)
+            }
+            run.cancel()
+            XCTAssertNil(run.change)
+            XCTAssertEqual(run.advice(for:turn)?.change,screen)
+            XCTAssertEqual(calls,2)
+            desk.models.liveEnabled = false
+            XCTAssertNil(run.advice(for:turn))
+        }
+    }
+
+    func testShowChangeRejectsUncitedFilteredAndUnrelatedSources() async throws {
+        for title in ["Screen data birch-web @ badc0ffe","Screen data other-web @ abcdef12","Related birch-web @ abcdef12"] {
+            let desk = Desk(), run = desk.models.live, turn = UUID()
+            desk.models.liveEnabled = true
+            run.perform = { _,_,_,prompt in
+                XCTAssertFalse(prompt.contains("filtered"))
+                return prompt.contains("[R3]") ? "SAY: A second group could miss their booking.\nAnother source [R3]." :
+                    "SAY: Some bookings can expire.\nOnly one booking [R2]."
+            }
+            run.advise(desk.models,preview:"Can all bookings be refunded?",material:ReviewMaterial(work:{
+                var sample = WorkEvidence.Snapshot([("Git filtered @ 00000000",String(repeating:"x",count:7000)),
+                    ("Git birch-web @ abcdef12","Seat list"),("Meeting","One booking")],investigate:{ [(title,"Another booking")] })
+                sample.changes = ["Git birch-web @ abcdef12":self.screen,"Git filtered @ 00000000":self.screen]
+                return sample
+            },turnID:turn))
+            try await settle(run)
+            XCTAssertEqual(run.requests.count,2)
+            XCTAssertNil(run.change)
+            XCTAssertNil(run.investigation?.change)
+            XCTAssertNil(run.advice(for:turn)?.change)
+        }
+    }
+
+    func testShowChangeRecognizesAnAdmittedScreenDependency() async throws {
+        for source in ["API birch-web @ abcdef12","API other-web @ abcdef12","API birch-web @ abcdef13"] {
+            let desk = Desk(), run = desk.models.live
+            desk.models.liveEnabled = true
+            run.perform = { _,_,_,_ in "SAY: The seats shown could still be gone.\nThe list uses sample data [R2]." }
+            run.advise(desk.models,preview:"Booking is easy.",material:ReviewMaterial(work:{
+                let title = "Git birch-web @ abcdef12"
+                var sample = WorkEvidence.Snapshot([(title,"Seat list"),(source,"Sample data")])
+                sample.changes[title] = self.screen
+                return sample
+            },turnID:UUID()))
+            try await settle(run)
+            XCTAssertEqual(run.change,source == "API birch-web @ abcdef12" ? screen : nil)
+        }
+    }
+
+    func testShowChangeRequiresUnambiguousSource() async throws {
+        let desk = Desk(), run = desk.models.live
+        desk.models.liveEnabled = true
+        run.perform = { _,_,_,_ in "SAY: The bookings can conflict.\nDifferent screens [R1] [R2]." }
+        run.advise(desk.models,preview:"Booking is easy.",material:ReviewMaterial(work:{
+            let first = "Git birch-web @ abcdef12", other = "Git birch-web @ abcdef13"
+            var sample = WorkEvidence.Snapshot([(first,"A list"),(other,"A calendar")])
+            sample.changes[first] = self.screen
+            sample.changes[other] = .init(screen:"Calendar",trail:[],observed:"New calendar",context:"",reference:other)
+            return sample
+        },turnID:UUID()))
+        try await settle(run)
+        XCTAssertNotNil(run.spokenLine)
+        XCTAssertNil(run.change)
+    }
+
+    func testShowChangeStaysWithTheEarlierReplyWhenNextSourceExpires() async throws {
+        let desk = Desk(), run = desk.models.live, first = UUID(), next = UUID()
+        desk.models.liveEnabled = true
+        run.perform = { _,_,_,_ in "SAY: A cached list can miss recent bookings.\nThis edit reused the list [R1]." }
+        for turn in [first,next] {
+            run.advise(desk.models,preview:"The list is always current.",material:ReviewMaterial(currentSources:{ turn == first },work:{
+                let title = "Git birch-web @ abcdef12"
+                var sample = WorkEvidence.Snapshot([(title,"The seat list is reused.")])
+                sample.changes[title] = self.screen
+                return sample
+            },turnID:turn))
+            try await settle(run)
+        }
+        XCTAssertEqual(run.advice(for:first)?.change,screen)
+        XCTAssertNil(run.advice(for:next)?.change)
+    }
+
     func testLiveSpeaksAboutWhatPeopleCanDoInEitherSourceOrder() async throws {
         for widerFirst in [false,true] {
             let desk = Desk(), run = desk.models.live

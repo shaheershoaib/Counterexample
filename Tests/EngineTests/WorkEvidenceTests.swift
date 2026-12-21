@@ -63,7 +63,7 @@ final class WorkEvidenceTests: XCTestCase {
         let existing = "import { list } from '@/lib/api/reservations';\nconst state = response.status;\n"
         let url = try fixture(repos[0],files:[
             screen:existing + "<button role=\"listitem\">hidden</button>", dashboard:"<Schedule />",
-            "demo/lib/api/reservations.ts":"// Prototype fakes. Hidden."
+            "demo/lib/api/reservations.ts":"// Prototype fakes. The 'Viewing as' switch uses a role. Hidden."
         ],author:"Robin Blue")
         func edit(_ path: String, _ text: String) throws {
             try text.write(to:url.appendingPathComponent(path),atomically:true,encoding:.utf8)
@@ -83,6 +83,7 @@ final class WorkEvidenceTests: XCTestCase {
             XCTAssertFalse(text.contains(forbidden),forbidden)
         }
         XCTAssertTrue(text.contains("Snapshot only"))
+        XCTAssertTrue(text.contains("Viewing as"))
         let check = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
         XCTAssertFalse(check.map { $0.1 }.joined().contains("screen readers"))
     }

@@ -52,7 +52,16 @@ public enum WorkEvidence {
         return await withTaskCancellationHandler(operation:{ await task.value },onCancel:{ task.cancel() })
     }
 
+    public struct ScreenChange: Sendable, Equatable {
+        public let screen: String
+        public let trail: [String]
+        public let observed: String
+        public let context: String
+        public let reference: String
+    }
+
     public struct Snapshot {
+        public internal(set) var changes: [String:ScreenChange] = [:]
         public internal(set) var usedIndex = false
         public let records: [(String,String)]
         public let limitation: String?
@@ -93,6 +102,7 @@ public enum WorkEvidence {
             }
             var result = Snapshot(docs,limitation:lookup.limitation)
             result.usedIndex = lookup.usedIndex
+            result.changes = lookup.screenChanges
             if live, let change = lookup.matched, let head = lookup.revision(change.name) {
                 let names = lookup.scope
                 result.investigate = {
@@ -140,6 +150,7 @@ public enum WorkEvidence {
         let deadline: DispatchTime
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
 
+        var screenChanges: [String:ScreenChange] = [:]
         var matched: Change?
         var scope: [String] = []
         var index: Index?
@@ -270,7 +281,9 @@ public enum WorkEvidence {
                 }.joined(separator:", ")
                 let matched = change.author.split(separator:" ").first ?? ""
                 let delta = selected?.detail ?? ""
-                result.append(("Git \(change.name) @ \(change.sha.prefix(8))",
+                let title = "Git \(change.name) @ \(change.sha.prefix(8))"
+                if let proof = selected?.proof { screenChanges[title] = proof }
+                result.append((title,
                                "\(change.date) author match \(matched) changed UI files including \(paths).\(delta) Sample only. Effort unknown."))
             }
             var focus = sample.first { $0.responsePath.map($0.added.contains) == true } ?? first
@@ -278,21 +291,62 @@ public enum WorkEvidence {
                 focus.files = [file]
             }
             matched = focus
-            return result + architecture(first,names:names)
+            return result + architecture(focus,names:names)
+        }
+
+        private struct Edit {
+            let priority: Int
+            let observed: String
+            var context = ""
+            var line: Int?
+            var screen: String?
+            var trail: [String] = []
+
+            var text: String {
+                (screen.map { " Screen title: \($0)." } ?? "") + observed + context
+            }
+        }
+
+        // Only admit short, literal headings in a fixed vocabulary. Never turn
+        // arbitrary UI copy, a file name or a tooltip into model instructions.
+        private static let labels = Set("""
+            account accounts activity admin applications appointments availability billing booking bookings calendar
+            catalog check checkout client clients contact contacts customer customers dashboard data details edit event events
+            history home inventory invoice invoices list management manager members my new operations order orders overview
+            payment payments people plan planning product products project projects queue report reports reservations review
+            room rooms sales schedule service settings shipping staff status stock summary task tasks team teams ticket tickets
+            time user users view weekly work workload worklist worklists
+            """.split(whereSeparator:\.isWhitespace).map(String.init))
+
+        private func heading(_ text: String) -> (title:String,trail:[String])? {
+            let title = text.firstMatch(of:#/^<(?:\w*(?:Page|Screen|Shell|Layout|PageHeader))\s+title=["']([^"']{1,48})["']/#)?.1
+                ?? text.firstMatch(of:#/^<h1(?:\s[^>]*)?>([^<]{1,48})<\/h1>/#)?.1
+                ?? text.firstMatch(of:#/^\.navigationTitle\("([^"]{1,48})"\)/#)?.1
+            func safe(_ label: String) -> Bool {
+                let words = label.lowercased().split(separator:" ")
+                return (1...4).contains(words.count) && words.allSatisfy { Self.labels.contains(String($0)) }
+            }
+            guard let title, safe(String(title)) else { return nil }
+            var trail = [String]()
+            if let path = text.firstMatch(of:#/\bcrumbs=\{\[([ '"a-zA-Z,]{1,140})\]\}/#)?.1 {
+                let parts = path.split(separator:",").map { $0.trimmingCharacters(in:CharacterSet(charactersIn:" '\"")) }
+                if (2...5).contains(parts.count), parts.last == String(title), parts.allSatisfy(safe) { trail = parts }
+            }
+            return (String(title),trail)
         }
 
         // One bounded read for both samples. Compare within a file and commit only.
         // Return fixed vocabulary, never patches, identifiers or displayed text.
-        func editDetails(_ changes: [Change]) -> [String:(file:String?,detail:String)] {
+        func editDetails(_ changes: [Change]) -> [String:(file:String?,detail:String,proof:ScreenChange?)] {
             let files = changes.flatMap { $0.files.prefix(2) } + changes.compactMap(\.responsePath)
             guard let output = git(changes[0].name,["show","--no-walk=unsorted","--format=%x00%H%x00","--root","-p",
                 "--no-ext-diff","--no-textconv","--no-renames","--no-show-signature","--no-notes","--no-decorate",
                 "--unified=999999","--no-color","--dst-prefix=b/"] + changes.map(\.sha) + ["--"] + files) else { return [:] }
             let sections = output.components(separatedBy:"\0")
-            var result: [String:(file:String?,detail:String)] = [:]
+            var result: [String:(file:String?,detail:String,proof:ScreenChange?)] = [:]
             for i in stride(from:1,to:sections.count - 1,by:2) {
                 guard let change = changes.first(where:{ $0.sha == sections[i] }), active else { continue }
-                var best: (path:String,priority:Int,text:String)?, response = ""
+                var best: (path:String,edit:Edit)?, response = ""
                 for patch in sections[i+1].components(separatedBy:"\ndiff --git ").dropFirst() {
                     let lines = patch.split(separator:"\n")
                     guard let header = lines.first(where:{ $0.hasPrefix("+++ b/") }) else { continue }
@@ -300,14 +354,22 @@ public enum WorkEvidence {
                     guard service || change.files.prefix(2).contains(path),
                           let delta = lineChanges(lines.drop(while:{ !$0.hasPrefix("@@") }),service:service) else { continue }
                     if service { response = " Same edit in \(path).\(delta.text)" }
-                    else if delta.priority > best?.priority ?? -1 { best = (path,delta.priority,delta.text) }
+                    else if delta.priority > best?.edit.priority ?? -1 { best = (path,delta) }
                 }
                 if let best, let service = change.responsePath {
                     var selected = change
                     selected.files = [best.path]
                     if relatedRoutes([service],for:selected).isEmpty { response = "" }
                 }
-                result[change.sha] = (best?.path,(best?.text ?? "") + response)
+                var proof: ScreenChange?
+                if let best, let title = best.edit.screen {
+                    let location = best.edit.line.map { " · line \($0)" } ?? ""
+                    proof = ScreenChange(screen:title,trail:best.edit.trail,
+                        observed:best.edit.observed.trimmingCharacters(in:.whitespaces),
+                        context:best.edit.context.trimmingCharacters(in:.whitespaces),
+                        reference:"\(change.name) @ \(change.sha.prefix(8)) · \(best.path)" + location)
+                }
+                result[change.sha] = (best?.path,(best?.edit.text ?? "") + response,proof)
             }
             return result
         }
@@ -316,22 +378,68 @@ public enum WorkEvidence {
                                                    "capacity","quantity","balance","discount","owner","description","priority","availability"]
 
         // Prefer changes to data over a reused list, then fall back to the clearest screen detail.
-        func lineChanges(_ lines: ArraySlice<Substring>, service: Bool) -> (priority:Int,text:String)? {
-            var before = Set<String>(), after = Set<String>(), oldLists = Set<String>(), newLists = Set<String>()
-            var oldFields = Set<String>(), newFields = Set<String>()
-            // The bounded patch includes the entire file. Comment boundaries can sit
-            // far from the edit and differ between the old and new version.
-            var oldBlock = false, newBlock = false
+        private func lineChanges(_ lines: ArraySlice<Substring>, service: Bool) -> Edit? {
+            // A file can contain several screens whose functions reuse the same
+            // variable names. Compare facts within a single component only.
+            var component: [(Substring,Int)] = []
+            var best: Edit?
+            func finish() {
+                if let edit = componentChange(component,service:service), edit.priority > best?.priority ?? -1 {
+                    best = edit
+                }
+                component.removeAll(keepingCapacity:true)
+            }
+            var oldBlock = false, newBlock = false, lineNumber = 0
             for row in lines {
                 guard active else { return nil }
-                let starts = row.contains("/*"), ends = row.contains("*/")
                 let added = row.first == "+", removed = row.first == "-"
+                if added || row.first == " " { lineNumber += 1 }
+                let starts = row.contains("/*") || row.contains("<!--")
+                let ends = row.contains("*/") || row.contains("-->")
                 if starts || ends {
                     if !added { oldBlock = !ends }
                     if !removed { newBlock = !ends }
                     continue
                 }
-                guard (added && !newBlock) || (removed && !oldBlock), row.utf8.count < 1500 else { continue }
+                guard (removed || !newBlock), (added || !oldBlock), row.utf8.count < 1500 else { continue }
+                let text = row.dropFirst()
+                if !service, text.hasPrefix("}") || text.contains(#/^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+|class\s+|struct\s+|(?:const|let)\s+[A-Z]\w*\s*[^=]*=.*=>)/#) {
+                    finish()
+                }
+                component.append((row,lineNumber))
+            }
+            finish()
+            return active ? best : nil
+        }
+
+        private func componentChange(_ rows: [(Substring,Int)], service: Bool) -> Edit? {
+            var before = Set<String>(), after = Set<String>(), oldLists = Set<String>(), newLists = [String:Int]()
+            var oldFields = Set<String>(), newFields = Set<String>()
+            var context: [Substring:Set<String>] = [:]
+            var label: (title:String,trail:[String])?, candidates = 0
+            for (row,lineNumber) in rows {
+                guard active else { return nil }
+                let added = row.first == "+", removed = row.first == "-"
+                if !removed, !service, candidates < 2, row.contains("<h1") || row.contains("title=") || row.contains(".navigationTitle(") {
+                    let text = row.dropFirst().trimmingCharacters(in:.whitespaces)
+                    if text.contains(#/^(?:<h1\b|<\w*(?:Page|Screen|Shell|Layout|PageHeader)\s+title=|\.navigationTitle\()/#) {
+                        candidates += 1
+                        label = candidates == 1 ? heading(text) : nil
+                    }
+                }
+                if !added && !removed {
+                    // Describe unchanged inputs separately. Never forward arbitrary identifiers.
+                    guard !service, row.first == " ", row.contains("const "),
+                          let read = row.firstMatch(of:#/^\s+const\s+\w+\s*=\s*(?:useMemo\(\(\)\s*=>\s*\(?)?(\w+)\??\.(\w+)\b/#)
+                    else { continue }
+                    switch read.2 {
+                    case "by_team","per_team": context[read.1,default:[]].insert("figures by team")
+                    case "by_person","per_person","by_user","by_owner": context[read.1,default:[]].insert("figures by person")
+                    case "totals","availability","capacity","balance": context[read.1,default:[]].insert(String(read.2))
+                    default: break
+                    }
+                    continue
+                }
                 let line = row.dropFirst().trimmingCharacters(in:.whitespaces)
                 guard !line.hasPrefix("//"), !line.hasPrefix("/*"), !line.hasPrefix("*") else { continue }
                 if service {
@@ -348,7 +456,7 @@ public enum WorkEvidence {
                     let compact = line.filter { !$0.isWhitespace }.trimmingCharacters(in:CharacterSet(charactersIn:";"))
                     if row.first == "-", let list = compact.wholeMatch(of:#/const(\w+)=(\w+)(\??\.\w+\?\?\[\])/#) {
                         oldLists.insert("const\(list.1)=useMemo(()=>\(list.2)\(list.3),[\(list.2)])")
-                    } else if row.first == "+" { newLists.insert(compact) }
+                    } else if row.first == "+" { newLists[compact] = lineNumber }
                 } else if let fact = observation(line) {
                     if row.first == "+" { after.insert(fact) } else { before.insert(fact) }
                 }
@@ -357,10 +465,17 @@ public enum WorkEvidence {
                 let action = service ? "returns the " : "reads the "
                 let removed = oldFields.subtracting(newFields).sorted().first.map { " Removed line: \(action)\($0)." } ?? ""
                 let added = newFields.subtracting(oldFields).sorted().first.map { " Added line: \(action)\($0)." } ?? ""
-                return (2,removed + added)
+                return Edit(priority:2,observed:removed + added,screen:label?.title,trail:label?.trail ?? [])
             }
-            if !oldLists.isDisjoint(with:newLists) {
-                return (1," The screen reuses the existing list while its input stays the same.")
+            if let change = oldLists.intersection(newLists.keys).min(),
+               let list = change.firstMatch(of:#/=>\s*(\w+)\??\.(\w+)\?\?/#) {
+                let nouns: Set<Substring> = ["people","customers","accounts","orders","products","tickets","bookings",
+                    "invoices","staff","teams","members","items","rooms","tasks","events","payments","records","users"]
+                let subject = nouns.contains(list.2) ? " of \(list.2)" : ""
+                let inputs = context[list.1]?.sorted().joined(separator:" and ")
+                let prior = inputs.map { " The screen already used \($0) before this change." } ?? ""
+                return Edit(priority:1,observed:" The screen reuses the existing list\(subject) while its input stays the same.",
+                            context:prior,line:newLists[change],screen:label?.title,trail:label?.trail ?? [])
             }
             guard before != after else { return nil }
             let removed = before.subtracting(after).sorted().prefix(2)
@@ -368,7 +483,7 @@ public enum WorkEvidence {
             var detail = ""
             if !removed.isEmpty { detail += " Removed lines: " + removed.joined(separator:", ") + "." }
             if !added.isEmpty { detail += " Added lines: " + added.joined(separator:", ") + "." }
-            return (0,detail)
+            return Edit(priority:0,observed:detail,screen:label?.title,trail:label?.trail ?? [])
         }
 
         func observation(_ line: String) -> String? {
@@ -563,16 +678,21 @@ public enum WorkEvidence {
         func apiEvidence(_ change: Change, tree: [String]) -> String? {
             for path in change.files.prefix(2) {
                 guard let component = git(change.name,["cat-file","blob",change.sha + ":" + path]),
-                      let link = component.firstMatch(of:#/from\s*['"]@/([a-zA-Z0-9_/-]*api/[a-zA-Z0-9_/-]+)['"]/#) else { continue }
+                      let link = ScreenDataTrace.codeOnly(component).firstMatch(of:#/from\s*['"]@/([a-zA-Z0-9_/-]*api/[a-zA-Z0-9_/-]+)['"]/#) else { continue }
                 let suffix = "/" + link.1 + ".ts"
                 let clients = tree.filter { $0.hasSuffix(suffix) || $0 == suffix.dropFirst() }
                 guard clients.count == 1, let client = clients.first,
                       let text = git(change.name,["cat-file","blob",change.sha + ":" + client]) else { continue }
-                let header = text.prefix(1200).lowercased().replacingOccurrences(of:#"[\s*]+"#,with:" ",options:.regularExpression)
+                let banner = text.prefix(1200).lowercased().replacingOccurrences(of:#"[\s*]+"#,with:" ",options:.regularExpression)
+                // Retired or explicitly contradicted controls are not demonstrations.
+                let header = banner.contains(#/\b(?:removed|deprecated|formerly|disabled|obsolete|no|replaced|retired|never|without|not (?:a|in|using|used|simulate|simulated|simulating|support|have))\b/#) ? "" : banner
                 var facts = [(live ? "Snapshot only. " : "") + "UI references \(client)"]
                 if header.contains(#/\bprototype\b/#) { facts.append("prototype") }
                 if header.contains(#/\b(prototype fakes?|mock (responses?|data)|fake routes?|fixture data)\b/#) { facts.append("fake or mock API data") }
-                if header.contains("viewing as") && header.contains("role") { facts.append("simulated role selection") }
+                if header.contains("viewing as") && header.contains("role") {
+                    let control = live && header.contains(#/["']viewing as["'] switch/#) ? #" with the "Viewing as" switch"# : ""
+                    facts.append("simulated role selection" + control)
+                }
                 if header.contains("signed-in") && header.contains("permissions") {
                     facts.append(header.contains("real app uses") ? "real app uses signed-in permissions" : "signed-in permissions")
                 }
