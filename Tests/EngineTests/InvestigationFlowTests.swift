@@ -91,6 +91,8 @@ final class InvestigationFlowTests: XCTestCase {
                 let sourceEnd = try XCTUnwrap(prompt.range(of:detail)?.upperBound)
                 XCTAssertTrue(prompt[sourceEnd...].contains("The opening must name both"))
                 XCTAssertTrue(prompt[sourceEnd...].contains("a complete sentence to the speaker"))
+                XCTAssertTrue(prompt[sourceEnd...].contains("what we'd have to do"))
+                XCTAssertFalse(prompt[sourceEnd...].contains("exact control name"))
                 XCTAssertTrue(prompts.first?.contains("End of evidence.") == true)
                 XCTAssertTrue(prompts.first?.contains("endpoint work and signed-in permissions") == true)
                 XCTAssertTrue(prompts.first?.contains("PASS if the stated work is already covered") == true)
@@ -109,6 +111,42 @@ final class InvestigationFlowTests: XCTestCase {
                 }
                 desk.models.endMeeting()
             }
+        }
+    }
+
+    func testScreenExamplePairsOnlyTheControlFromThatRevision() async throws {
+        for (delayed,conflict) in [(false,false),(true,false),(false,true),(true,true)] {
+            let desk = desk(), run = desk.models.live
+            desk.models.liveEnabled = true
+            let source = "Git birch-web @ abcdef12"
+            let turn = UUID()
+            var inputs = [String]()
+            run.perform = { _,_,_,prompt in
+                inputs.append(prompt)
+                guard prompt.contains("[R4]") else { return "PASS" }
+                if conflict { return "SAY: The old toggle controls access.\nOn Seat availability the old toggle unlocks every venue [R2] [R4]." }
+                return "SAY: The demo skips a permissions check.\nOn Seat availability I can use Preview to switch roles [R3]. We haven't settled who sees every venue [R4]."
+            }
+            run.advise(desk.models,preview:"Everyone can see every venue.",material:ReviewMaterial(work:{
+                var snapshot = WorkEvidence.Snapshot([(source,"A seat list."),
+                    ("API birch-web @ abcdef13","Old toggle."),
+                    ("API birch-web @ abcdef12",conflict ? "UI references client.ts." : "Preview switch simulates roles.")],investigate:{
+                    if delayed { try? await Task.sleep(for:.milliseconds(450)) }
+                    return [("Screen data birch-web @ abcdef12","Existing screen query links to GET demo/report. Access is undecided.")]
+                })
+                snapshot.changes[source] = self.screen
+                if !conflict { snapshot.controlSource = "API birch-web @ abcdef12" }
+                return snapshot
+            },turnID:turn))
+            try await settle(run)
+            XCTAssertEqual(inputs.count,delayed ? 2 : 1)
+            let guidance = try XCTUnwrap(inputs.last?.components(separatedBy:"End of evidence.").last)
+            XCTAssertEqual(guidance.contains("exact control name from [R3]"),!conflict)
+            XCTAssertEqual(guidance.contains("what it lets me do"),!conflict)
+            XCTAssertFalse(guidance.contains("[R2]"))
+            XCTAssertEqual(run.advice(for:turn)?.spokenExample,
+                           conflict ? nil : "On Seat availability I can use Preview to switch roles. We haven't settled who sees every venue.")
+            desk.models.endMeeting()
         }
     }
 
@@ -179,6 +217,7 @@ final class InvestigationFlowTests: XCTestCase {
             XCTAssertFalse(prompt.contains("Save names and details"))
             XCTAssertEqual(prompt.components(separatedBy:"Screen: Seat availability.").last?.contains("The opening must name both"),late)
             XCTAssertEqual(prompt.contains("a complete sentence to the speaker"),late)
+            XCTAssertFalse(prompt.contains("exact control name"))
             XCTAssertEqual(prompt.contains("End of evidence."),late)
             XCTAssertFalse(prompt.contains("what the prototype already gave us"))
             XCTAssertEqual(prompt.contains("Screen: Seat availability. It already received a count of available seats."),late)
@@ -2369,6 +2408,7 @@ final class InvestigationFlowTests: XCTestCase {
                         [("Screen data birch-web @ abcdef12","Existing screen query links to GET demo/app/api/venues/report/route.ts. " + plan)]
                     })
                 snapshot.changes[source] = self.screen
+                if !covered { snapshot.controlSource = "API birch-web @ abcdef12" }
                 return snapshot
             },turnID:id))
             for _ in 0..<3000 where run.busy { try await Task.sleep(for:.milliseconds(10)) }
@@ -2382,13 +2422,16 @@ final class InvestigationFlowTests: XCTestCase {
             let line = try XCTUnwrap(advice.line).lowercased()
             let detail = try XCTUnwrap(advice.spokenExample)
             print("Fictional scope",run.firstLineMS ?? -1,line,detail)
-            XCTAssertFalse(line.contains(#/^(?:count|allow|budget|estimate|assume|treat|compare|plan for|separate|factor in|distinguish)\b/#),
+            XCTAssertFalse(line.contains(#/^(?:count|allow|budget|estimate|assume|treat|compare|plan for|separate|factor in|distinguish|hold off|don['’]t promise|do not promise)\b/#),
                            "An instruction to the listener is not the reply they should say.")
             XCTAssertTrue(line.contains("prototype") || line.contains("demo"))
             XCTAssertTrue(line.contains("new") && ["endpoint","service","api","way to"].contains(where:line.contains))
             XCTAssertTrue(["access","permission","signed in","signed-in","who can"].contains(where:line.contains))
             XCTAssertFalse(line.contains("seat availability") || line.contains("birch-web"))
             XCTAssertTrue(detail.localizedCaseInsensitiveContains("Seat availability"))
+            XCTAssertTrue(detail.contains("Preview"),"The listener should be able to find the switch.")
+            XCTAssertTrue(detail.localizedCaseInsensitiveContains("who"),"Spell out the open access decision.")
+            XCTAssertTrue(advice.reason.contains("[R2]"),"The control needs its own source.")
             XCTAssertTrue(advice.reason.contains("[R3]"))
             XCTAssertFalse(detail.contains("["))
         }

@@ -382,6 +382,7 @@ final class ReviewRun: ObservableObject {
         var byLabel: [String:WorkEvidence.ScreenChange] = [:]
         var primaryActions: [String:String] = [:]
         var byScreenSource: [String:WorkEvidence.ScreenChange] = [:]
+        var apiLabels: [String:(label:String, hasControl:Bool)] = [:]
 
         // A linked read can arrive on either side of the first review's deadline.
         func screenEvidence(_ facts: [(String,String)], after count: Int) -> (record: String, guidance: String, change: WorkEvidence.ScreenChange)? {
@@ -389,16 +390,28 @@ final class ReviewRun: ObservableObject {
                   let change = byScreenSource[title], detail.hasPrefix("Existing screen query links to GET ") else { return nil }
             let label = "[R\(count + 1)]"
             let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
+            let illustration: String
+            if let api = apiLabels[title], api.hasControl {
+                illustration = "Use the exact control name from \(api.label) if given. Say what it lets me do and cite \(api.label). Then prefer an unresolved decision in plain words (who can do what)."
+            } else {
+                illustration = "Show what happens on that screen and prefer an unresolved decision if supported."
+            }
             let guidance = """
             End of evidence. PASS if the stated work is already covered. A related edit cannot expand the claim.
-            Say a complete sentence to the speaker. Avoid commands or shorthand. For estimates use two short sentences on the same line. First name the verified setting (prototype if established) and what was quick there. Then explain the work in the plan for the real app. The opening must name both planned endpoint work and signed-in permissions when supported and relevant. Keep new distinct from changed. Never assume missing work. For readiness lead with the action's outcome.
-            In the example name the screen and prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
+            Say a complete sentence to the speaker. For estimates first say what was quick in the verified setting (prototype if supported). Then explain what we'd have to do under the plan. The opening must name both planned endpoint work and signed-in permissions when relevant and supported. Use we and concrete verbs. Keep new distinct from changed. Never assume missing work. For readiness lead with the outcome.
+            Save the screen name for the example. Give a different fact from the opening. \(illustration) Cite \(label) for the screen and any documented plan. Skip unrelated edits.
             """
             return (record,guidance,change)
         }
 
         func validate(_ line: String?, reason: String) throws {
             guard let line else { return }
+            // A control cannot explain a screen from a different revision.
+            for (source,api) in apiLabels where reason.contains(api.label) {
+                for (other,screen) in byLabel where reason.contains(other) && byScreenSource[source] != screen {
+                    throw ModelReview.Failure.mismatchedEdit
+                }
+            }
             for (label,action) in primaryActions where reason.contains(label) {
                 guard line.localizedCaseInsensitiveContains(action) || reason.localizedCaseInsensitiveContains(action) else {
                     throw ModelReview.Failure.mismatchedEdit
@@ -444,13 +457,13 @@ final class ReviewRun: ObservableObject {
         let earlier = Set((0..<count).map { "[R\($0+1)]" } + ModelReview.labels.prefix(passageCount).map { "[\($0)]" })
         let result = try ModelReview.liveAssessment(raw,citations:earlier,work:labels)
         guard let line = result.line else { return nil }
-        try changes.validate(line,reason:result.answer)
         var admitted = changes
         if git {
             for (i,fact) in facts.prefix(3).enumerated() {
                 admitted.byLabel["[R\(count+i+1)]"] = changes.byScreenSource[fact.0]
             }
         }
+        try admitted.validate(line,reason:result.answer)
         return LiveExample(line:line,reason:result.answer,change:admitted.cited(in:result.answer))
     }
 
@@ -531,7 +544,9 @@ final class ReviewRun: ObservableObject {
                             changes.byLabel[label] = change
                             changes.byScreenSource["Screen data " + title.dropFirst(4)] = change
                         } else if live, title.hasPrefix("API ") {
-                            changes.byLabel[label] = changes.byScreenSource["Screen data " + title.dropFirst(4)]
+                            let linked = "Screen data " + title.dropFirst(4)
+                            changes.byLabel[label] = changes.byScreenSource[linked]
+                            changes.apiLabels[linked] = (label,snapshot?.controlSource == title)
                         }
                         sources.append(line)
                         preview += "\n" + line

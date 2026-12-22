@@ -84,6 +84,7 @@ final class WorkEvidenceTests: XCTestCase {
         }
         XCTAssertTrue(text.contains("Snapshot only"))
         XCTAssertTrue(text.contains("Viewing as"))
+        XCTAssertEqual(try XCTUnwrap(result.controlSource),result.records.first { $0.0.hasPrefix("API ") }?.0)
         let check = await WorkEvidence.inspect(root:root,claim:claim,project:nil,repositories:repos)
         XCTAssertFalse(check.map { $0.1 }.joined().contains("screen readers"))
     }

@@ -15,6 +15,7 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("Don't claim to know what the timing excludes"))
                 XCTAssertTrue(prompt.contains("Do not call records fake"))
                 XCTAssertTrue(prompt.contains("one breath"))
+                XCTAssertTrue(prompt.contains("28 words per line"))
                 XCTAssertTrue(prompt.contains("Skip verdicts"))
                 XCTAssertTrue(prompt.contains("promise beyond the evidence"))
                 XCTAssertFalse(prompt.contains("PASS for routine news, weak signals"))

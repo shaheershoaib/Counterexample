@@ -68,6 +68,7 @@ public enum WorkEvidence {
 
     public struct Snapshot {
         public internal(set) var changes: [String:ScreenChange] = [:]
+        public internal(set) var controlSource: String?
         public internal(set) var usedIndex = false
         var indexedDiffs = 0
         public let records: [(String,String)]
@@ -113,6 +114,7 @@ public enum WorkEvidence {
             result.usedIndex = lookup.usedIndex
             result.indexedDiffs = indexed
             result.changes = lookup.screenChanges
+            result.controlSource = lookup.controlSource
             if live, let change = lookup.matched {
                 guard let head = lookup.heads[change.name],
                       !lookup.trusted([change.name],catalog:repositories,families:[]).isEmpty,
@@ -167,6 +169,7 @@ public enum WorkEvidence {
         var active: Bool { !Task.isCancelled && DispatchTime.now() < deadline }
 
         var screenChanges: [String:ScreenChange] = [:]
+        var controlSource: String?
         var matched: Change?
         var tracePaths: [String]?
         var heads: [String:String] = [:]
@@ -789,7 +792,7 @@ public enum WorkEvidence {
             return result
         }
 
-        func apiEvidence(_ change: Change, tree: [String]) -> String? {
+        mutating func apiEvidence(_ change: Change, tree: [String]) -> String? {
             for path in change.files.prefix(2) {
                 guard let component = git(change.name,["cat-file","blob",change.sha + ":" + path]),
                       let link = ScreenDataTrace.codeOnly(component).firstMatch(of:#/from\s*['"]@/([a-zA-Z0-9_/-]*api/[a-zA-Z0-9_/-]+)['"]/#) else { continue }
@@ -807,6 +810,7 @@ public enum WorkEvidence {
                 if header.contains("viewing as") && header.contains("role") {
                     let control = live && header.contains(#/["']viewing as["'] switch/#) ? #" with the "Viewing as" switch"# : ""
                     facts.append("simulated role selection" + control)
+                    if !control.isEmpty { controlSource = "API \(change.name) @ \(change.sha.prefix(8))" }
                 }
                 if header.contains("signed-in") && header.contains("permissions") {
                     facts.append(header.contains("real app uses") ? "real app uses signed-in permissions" : "signed-in permissions")

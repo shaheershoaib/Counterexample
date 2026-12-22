@@ -1,5 +1,7 @@
 # Counterexample project facts
 
+For spoken examples, check the exact control and pending decision against separate sources from the same revision. Run testScreenExamplePairsOnlyTheControlFromThatRevision in both arrival orders. Grade the opening and example separately. A short example that just repeats an existing input misses the decision. Keep opt-in provider trials fictional.
+
 When grading Live, hide the example first. Reversing the speaker's claim leaves the listener without a reason. In the fictional estimate test, the opening alone must convey the supported plan and access requirement. The named example should then show the unresolved choice. Check early and delayed evidence, including the final order of guidance in the submitted prompt.
 
 Compare cold and prepared Live records, screen attribution and linked facts by value. Check additions versus modifications, an unchanged tip across a shallow boundary, and a competing author before accepting a speedup. Separate provider input, first output and validated point timings. In LiveConsistencyTests compare immediate and delayed sources on both lanes. Confirm a direct Why reuses a cited answer only while the same context is valid. Exercise startup, delegate stop, delayed teardown and retry with injected inputs in ListeningTests.
