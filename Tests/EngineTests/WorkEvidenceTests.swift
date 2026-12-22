@@ -211,6 +211,13 @@ final class WorkEvidenceTests: XCTestCase {
         let sample = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
         let investigate = try XCTUnwrap(sample.investigate)
         let result = await investigate()
+        let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+        let warm = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true,index:index)
+        XCTAssertTrue(warm.records.elementsEqual(sample.records,by:==))
+        XCTAssertEqual(warm.changes,sample.changes)
+        let linked = try XCTUnwrap(warm.investigate)
+        let details = await linked()
+        XCTAssertTrue(details.elementsEqual(result,by:==))
         XCTAssertEqual(result.count,1)
         let item = try XCTUnwrap(result.first)
         XCTAssertTrue(item.0.hasPrefix("Screen data "))
@@ -219,6 +226,8 @@ final class WorkEvidenceTests: XCTestCase {
         try git(repo,"update-ref","refs/remotes/origin/main","HEAD^")
         let stale = await investigate()
         XCTAssertTrue(stale.isEmpty)
+        let staleWarm = await linked()
+        XCTAssertTrue(staleWarm.isEmpty)
     }
 
     func testWiderChangeFollowsMergeAndChecksExactRoute() async throws {
@@ -321,6 +330,43 @@ final class WorkEvidenceTests: XCTestCase {
         XCTAssertTrue(ambiguous.limitation?.contains("More than one") == true)
     }
 
+    func testPreparedEditsPreserveAdditionsModificationsAndOrdering() async throws {
+        let repo = try fixture(repos[0],files:["orders.tsx":"old"])
+        for file in ["orders.tsx","receipts.tsx"] {
+            try "next".write(to:repo.appendingPathComponent(file),atomically:true,encoding:.utf8)
+        }
+        try git(repo,"add",".")
+        try git(repo,"-c","user.name=Sam Green","-c","user.email=s@example.invalid","commit","-qm","display")
+        try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
+        let cold = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+        let warm = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true,index:index)
+        XCTAssertEqual(cold.indexedDiffs,0)
+        XCTAssertEqual(warm.indexedDiffs,2)
+        XCTAssertTrue(warm.records.elementsEqual(cold.records,by:==))
+        XCTAssertTrue(warm.records.first?.1.contains("modified orders.tsx, added receipts.tsx") == true)
+        XCTAssertTrue(warm.records.dropFirst().first?.1.contains("added orders.tsx") == true)
+    }
+
+    func testShallowBoundaryCanMoveWithoutChangingTheHead() async throws {
+        let repo = try fixture(repos[0],files:["calendar.tsx":"old","untouched.tsx":"aside"],author:"Dana Doe")
+        try "next".write(to:repo.appendingPathComponent("calendar.tsx"),atomically:true,encoding:.utf8)
+        try git(repo,"-c","user.name=Sam Green","-c","user.email=s@example.invalid","commit","-qam","display")
+        try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
+        let full = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+        let boundary = repo.appendingPathComponent(".git/shallow")
+        try FileManager.default.copyItem(at:repo.appendingPathComponent(".git/refs/heads/main"),to:boundary)
+        let partial = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+        let during = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true,index:full)
+        XCTAssertFalse(during.usedIndex)
+        try FileManager.default.removeItem(at:boundary)
+        let cold = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true)
+        let after = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true,index:partial)
+        XCTAssertTrue(cold.records.first?.1.contains("modified calendar.tsx") == true)
+        XCTAssertTrue(after.records.elementsEqual(cold.records,by:==))
+        XCTAssertFalse(after.usedIndex)
+    }
+
     func testPreparedHistoryIsBoundToTheApprovedOriginAndHead() async throws {
         let repo = try fixture(repos[0],files:["views/reservations/calendar.tsx":"old"])
         let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
@@ -342,6 +388,7 @@ final class WorkEvidenceTests: XCTestCase {
         try git(repo,"update-ref","refs/remotes/origin/main","HEAD")
         let refreshed = await read(repos)
         XCTAssertFalse(refreshed.usedIndex)
+        XCTAssertEqual(refreshed.indexedDiffs,0)
         XCTAssertTrue(refreshed.records.first?.1.contains("schedule.tsx") == true)
     }
 
@@ -467,6 +514,10 @@ final class WorkEvidenceTests: XCTestCase {
             await WorkEvidence.snapshot(root:root,claim:value,project:nil,repositories:repos,live:true)
         }
         let match = await inspect(text)
+        let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
+        let prepared = await WorkEvidence.snapshot(root:root,claim:text,project:nil,repositories:repos,live:true,index:index)
+        XCTAssertTrue(prepared.usedIndex)
+        XCTAssertTrue(prepared.records.elementsEqual(match.records,by:==))
         let record = try XCTUnwrap(match.records.first)
         XCTAssertTrue(record.0.contains("orchid-api @ "))
         XCTAssertTrue(record.1.contains("server/bookings/refundApproval.py"))
@@ -503,9 +554,13 @@ final class WorkEvidenceTests: XCTestCase {
             let index = await WorkEvidence.prepare(root:root,project:nil,repositories:repos)
             let warm = ContinuousClock.now
             let prepared = await WorkEvidence.snapshot(root:root,claim:claim,project:nil,repositories:repos,live:true,index:index)
-            print("Warm lookup",warm.duration(to:.now),"used index",prepared.usedIndex)
+            print("Warm lookup",warm.duration(to:.now),"used index",prepared.usedIndex,"indexed diffs",prepared.indexedDiffs)
             XCTAssertTrue(prepared.usedIndex)
             XCTAssertTrue(prepared.records.elementsEqual(snapshot.records,by:==))
+            XCTAssertEqual(prepared.changes,snapshot.changes)
+            let more = await prepared.investigate?() ?? []
+            print("Warm with trace",warm.duration(to:.now))
+            XCTAssertTrue(more.elementsEqual(deeper,by:==))
         }
         let docs = snapshot.records
         let check = await WorkEvidence.inspect(root:URL(fileURLWithPath:path),claim:claim,project:nil,repositories:catalog.components(separatedBy:","))

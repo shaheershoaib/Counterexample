@@ -147,6 +147,160 @@ final class ListeningTests: XCTestCase {
         listener.stop()
     }
 
+    @MainActor func testMacRetryWaitsForStopAndOnlyStartsCurrentAttempt() async throws {
+        let listener = Listening(), fake = FakeCapture()
+        listener.inputs = fake.inputs()
+        var closing: CheckedContinuation<Void,Never>?
+        listener.inputs.startMac = { audio in
+            try await audio.openMac(start:{},stop:{ await withCheckedContinuation { closing = $0 } })
+        }
+        await listener.start(.system)?.value
+        listener.stop()
+        for _ in 0..<50 where closing == nil { await Task.yield() }
+        let pending = try XCTUnwrap(closing)
+        listener.inputs = fake.inputs()
+        fake.calls.removeAll()
+        let cancelled = listener.start(.both)
+        try await Task.sleep(for:.milliseconds(30))
+        XCTAssertFalse(fake.calls.contains("Mac"))
+        XCTAssertFalse(fake.calls.contains("mic"))
+        listener.stop()
+        let current = listener.start(.both)
+        try await Task.sleep(for:.milliseconds(30))
+        XCTAssertFalse(fake.calls.contains("Mac"))
+        pending.resume()
+        await current?.value
+        await cancelled?.value
+        XCTAssertEqual(listener.status,"Both")
+        XCTAssertEqual(fake.calls.filter { ["Mac","mic","request"].contains($0) },["Mac","mic"])
+        listener.stop()
+    }
+
+    @MainActor func testLateStartedStreamMustFinishStoppingBeforeRetry() async throws {
+        let listener = Listening(), fake = FakeCapture()
+        listener.inputs = fake.inputs()
+        var starting: CheckedContinuation<Void,Never>?
+        var closing: CheckedContinuation<Void,Never>?
+        listener.inputs.startMac = { audio in
+            try await audio.openMac(start:{ await withCheckedContinuation { starting = $0 } },
+                                    stop:{ await withCheckedContinuation { closing = $0 } })
+        }
+        let first = listener.start(.both)
+        for _ in 0..<50 where starting == nil { await Task.yield() }
+        listener.stop()
+        listener.inputs = fake.inputs()
+        let retry = listener.start(.system)
+        try XCTUnwrap(starting).resume()
+        await first?.value
+        for _ in 0..<50 where closing == nil { await Task.yield() }
+        XCTAssertTrue(fake.active.isEmpty)
+        try XCTUnwrap(closing).resume()
+        await retry?.value
+        XCTAssertEqual(fake.active,[.system])
+        listener.stop()
+    }
+
+    @MainActor func testDelegateStopDuringStartupAllowsRetryBeforeOldStartReturns() async throws {
+        for lateError in [false,true] {
+            let listener = Listening()
+            listener.inputs = FakeCapture().inputs()
+            let denied = NSError(domain:SCStreamErrorDomain,code:SCStreamError.Code.userDeclined.rawValue)
+            var starting: CheckedContinuation<Void,Error>?
+            var stops: [String] = []
+            listener.inputs.startMac = { audio in
+                try await audio.openMac(start:{ try await withCheckedThrowingContinuation { starting = $0 } },
+                                        stop:{ stops.append("old"); throw denied })
+            }
+            let first = listener.start(.system)
+            for _ in 0..<50 where starting == nil { await Task.yield() }
+            let pending = try XCTUnwrap(starting)
+            listener.macDisconnected()(denied)
+            for _ in 0..<50 where listener.status != nil { await Task.yield() }
+            XCTAssertTrue(listener.problem?.contains("Recording") == true)
+
+            listener.inputs.startMac = { audio in
+                try await audio.openMac(start:{},stop:{ stops.append("current") })
+            }
+            await listener.start(.both)?.value
+            XCTAssertEqual(listener.status,"Both")
+            if lateError { pending.resume(throwing:denied) } else { pending.resume() }
+            await first?.value
+            XCTAssertEqual(listener.status,"Both")
+            XCTAssertNil(listener.problem)
+            listener.stop()
+            for _ in 0..<50 where stops.isEmpty { await Task.yield() }
+            XCTAssertEqual(stops,["current"])
+        }
+    }
+
+    @MainActor func testFailedMacStopIsVisibleEvenWithoutRetry() async throws {
+        let listener = Listening()
+        listener.inputs = FakeCapture().inputs()
+        listener.inputs.startMac = { audio in
+            try await audio.openMac(start:{},stop:{ throw NSError(domain:"Test",code:1) })
+        }
+        await listener.start(.system)?.value
+        listener.stop()
+        for _ in 0..<50 where listener.problem == nil { await Task.yield() }
+        XCTAssertTrue(listener.problem?.contains("Quit and reopen") == true)
+        XCTAssertNil(listener.status)
+    }
+
+    @MainActor func testHungOrFailedMacStopCannotStartLate() async throws {
+        for hang in [false,true] {
+            let listener = Listening(), fake = FakeCapture()
+            listener.inputs = fake.inputs()
+            var closing: CheckedContinuation<Void,Never>?
+            listener.inputs.startMac = { audio in
+                try await audio.openMac(start:{},stop:{
+                    if hang { await withCheckedContinuation { closing = $0 } }
+                    else { throw NSError(domain:"Test",code:1) }
+                })
+            }
+            await listener.start(.system)?.value
+            listener.stop()
+            listener.inputs = fake.inputs()
+            fake.authorization = .notDetermined
+            fake.calls.removeAll()
+            await listener.start(.both)?.value
+            XCTAssertTrue(listener.problem?.contains(hang ? "still closing" : "Quit and reopen") == true)
+            XCTAssertNil(listener.status)
+            if hang { try XCTUnwrap(closing).resume() }
+            try await Task.sleep(for:.milliseconds(30))
+            XCTAssertTrue(fake.calls.isEmpty)
+            XCTAssertTrue(fake.active.isEmpty)
+            if hang {
+                await listener.start(.system)?.value
+                XCTAssertEqual(fake.active,[.system])
+                listener.stop()
+            }
+        }
+    }
+
+    @MainActor func testDelegateDenialIsDistinctFromDeviceFailureAndStaleErrorsAreIgnored() async throws {
+        let listener = Listening(), fake = FakeCapture()
+        listener.inputs = fake.inputs()
+        let denied = SCStreamError.Code.userDeclined.rawValue
+        for (domain,code) in [(SCStreamErrorDomain,denied),("Other",denied),
+                              (SCStreamErrorDomain,SCStreamError.Code.failedToStartAudioCapture.rawValue)] {
+            await listener.start(.both)?.value
+            let disconnected = listener.macDisconnected()
+            let error = NSError(domain:domain,code:code,userInfo:[NSLocalizedDescriptionKey:"sensitive-marker"])
+            disconnected(error)
+            for _ in 0..<50 where listener.status != nil { await Task.yield() }
+            XCTAssertNil(listener.status)
+            let message = try XCTUnwrap(listener.problem)
+            XCTAssertEqual(message.contains("Recording"),domain == SCStreamErrorDomain && code == denied)
+            XCTAssertFalse(message.contains("sensitive-marker"))
+            await listener.start(.system)?.value
+            disconnected(error)
+            try await Task.sleep(for:.milliseconds(10))
+            XCTAssertEqual(listener.status,"Mac audio")
+            XCTAssertNil(listener.problem)
+            listener.stop()
+        }
+    }
+
     @MainActor func testStopDuringConsentCannotStartEitherCapture() async throws {
         let fake = FakeCapture(), listener = Listening()
         listener.inputs = fake.inputs()

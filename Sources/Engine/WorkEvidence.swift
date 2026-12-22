@@ -31,7 +31,12 @@ public enum WorkEvidence {
     fileprivate struct Entry: Sendable {
         let head: String
         let authors: String
-        let paths: String?
+        let edits: Edits?
+    }
+
+    fileprivate struct Edits: Sendable {
+        let history: String
+        var byRevision: [String:Substring] = [:]
     }
 
     // Keep only the two bounded metadata inventories, never a patch or a transcript.
@@ -43,9 +48,9 @@ public enum WorkEvidence {
             guard candidates.count <= 12 else { return index }
             for name in candidates where project == nil || name.lowercased() == project?.lowercased() ||
                 MeetingContext.key(for:name) == project?.lowercased() {
-                guard scan.active, let head = scan.revision(name),
+                guard scan.active, scan.indexable(name), let head = scan.revision(name),
                       let authors = scan.authors(name,at:head) else { continue }
-                index.entries[name] = Entry(head:head,authors:authors,paths:scan.paths(name,at:head))
+                index.entries[name] = Entry(head:head,authors:authors,edits:scan.recentEdits(name,at:head))
             }
             return index
         }
@@ -64,6 +69,7 @@ public enum WorkEvidence {
     public struct Snapshot {
         public internal(set) var changes: [String:ScreenChange] = [:]
         public internal(set) var usedIndex = false
+        var indexedDiffs = 0
         public let records: [(String,String)]
         public let limitation: String?
         public let canRetry: Bool
@@ -96,7 +102,8 @@ public enum WorkEvidence {
             if live, index?.root == root { lookup.index = index }
             let docs = await lookup.evidence(String(claim.prefix(6000)),project:project,catalog:repositories)
             let elapsed = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
-            Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) cancelled=\(Task.isCancelled)")
+            let indexed = lookup.indexedDiffs
+            Logger().info("work.lookup sources=\(docs.count) elapsed_ms=\(elapsed) indexed_diffs=\(indexed) cancelled=\(Task.isCancelled)")
             if Task.isCancelled { return Snapshot([]) }
             if !lookup.active {
                 let verified = live ? [] : docs
@@ -104,6 +111,7 @@ public enum WorkEvidence {
             }
             var result = Snapshot(docs,limitation:lookup.limitation)
             result.usedIndex = lookup.usedIndex
+            result.indexedDiffs = indexed
             result.changes = lookup.screenChanges
             if live, let change = lookup.matched {
                 guard let head = lookup.heads[change.name],
@@ -112,11 +120,11 @@ public enum WorkEvidence {
                     if Task.isCancelled { return Snapshot([]) }
                     return Snapshot([],limitation:"Git history could not be verified. Try again.",canRetry:true)
                 }
-                let names = lookup.scope
+                let names = lookup.scope, files = lookup.tracePaths
                 result.investigate = {
                     let task = Task.detached(priority:.utility) {
                         let scan = Lookup(root:root,live:true,deadline:.now() + .milliseconds(1100))
-                        return scan.trace(change,head:head,names:names,catalog:repositories)
+                        return scan.trace(change,head:head,names:names,catalog:repositories,paths:files)
                     }
                     return await withTaskCancellationHandler(operation:{ await task.value },onCancel:{ task.cancel() })
                 }
@@ -160,10 +168,12 @@ public enum WorkEvidence {
 
         var screenChanges: [String:ScreenChange] = [:]
         var matched: Change?
+        var tracePaths: [String]?
         var heads: [String:String] = [:]
         var scope: [String] = []
         var index: Index?
         var usedIndex = false
+        var indexedDiffs = 0
 
         func trusted(_ folders: [String], catalog: [String], families: Set<String>) -> [String] {
             let byName = Dictionary(grouping:catalog.map { $0.lowercased() }) { String($0.split(separator:"/").last ?? "") }
@@ -187,15 +197,37 @@ public enum WorkEvidence {
             return head.wholeMatch(of:#/[0-9a-f]{40}/#) != nil ? head : nil
         }
 
+        // A shallow boundary or a graft can change parentage without moving HEAD.
+        func indexable(_ name: String) -> Bool {
+            let dir = root.appendingPathComponent(name).appendingPathComponent(".git")
+            var info = stat()
+            return ["shallow","info/grafts"].allSatisfy {
+                lstat(dir.appendingPathComponent($0).path,&info) != 0 && errno == ENOENT
+            }
+        }
+
         func authors(_ name: String, at head: String) -> String? {
             git(name,["log","--no-merges","-512","--no-show-signature","--no-notes","--no-decorate",
                     "--no-color","--format=%H%x09%as%x09%an",head,"--"])
         }
 
-        func paths(_ name: String, at head: String) -> String? {
+        func paths(_ name: String, at head: String, status: Bool = false) -> String? {
             git(name,["log","-64","--no-merges","--no-show-signature","--no-notes","--no-decorate",
-                    "--no-color","--no-renames","--no-ext-diff","--no-textconv","--name-only","--diff-filter=AM",
+                    "--no-color","--no-renames","--no-ext-diff","--no-textconv",status ? "--name-status" : "--name-only","--diff-filter=AM",
                     "--format=%x00%H",head,"--"])
+        }
+
+        // The same non-merge revisions and AM statuses as diff-tree. Keep the
+        // original ordered buffer for feature searches and slices for exact hits.
+        func recentEdits(_ name: String, at head: String) -> Edits? {
+            guard let history = paths(name,at:head,status:true) else { return nil }
+            var edits = Edits(history:history)
+            for record in history.split(separator:"\0") {
+                guard active, let end = record.firstIndex(of:"\n"),
+                      record[..<end].wholeMatch(of:#/[0-9a-f]{40}/#) != nil else { return nil }
+                edits.byRevision[String(record[..<end])] = record[record.index(after:end)...]
+            }
+            return edits
         }
 
         // Keep the shared deadline. A missing repository could hide a competing match.
@@ -207,7 +239,7 @@ public enum WorkEvidence {
                         guard let head = revision(name) else { return nil }
                         if let entry = index?.entries[name], entry.head == head { return (name,entry) }
                         guard let log = authors(name,at:head) else { return nil }
-                        return (name,Entry(head:head,authors:log,paths:nil))
+                        return (name,Entry(head:head,authors:log,edits:nil))
                     }
                 }
                 for _ in 0..<3 {
@@ -225,15 +257,15 @@ public enum WorkEvidence {
             }
         }
 
-        mutating func pathInventory(_ name: String) -> String? {
-            guard live else { return paths(name,at:"refs/remotes/origin/HEAD") }
+        mutating func pathInventory(_ name: String) -> (history:String,withStatus:Bool)? {
+            guard live else { return paths(name,at:"refs/remotes/origin/HEAD").map { ($0,false) } }
             guard let head = heads[name] ?? revision(name) else { return nil }
             heads[name] = head
-            if let entry = index?.entries[name], entry.head == head, let value = entry.paths {
+            if let entry = index?.entries[name], entry.head == head, let history = entry.edits?.history {
                 usedIndex = true
-                return value
+                return (history,true)
             }
-            return paths(name,at:head)
+            return paths(name,at:head).map { ($0,false) }
         }
 
         var limitation: String?
@@ -262,6 +294,9 @@ public enum WorkEvidence {
             }
             scope = names
             let candidates = names.filter { name in project.map { $0.lowercased() == name.lowercased() } ?? true }
+            if index != nil {
+                for name in candidates where !indexable(name) { index?.entries.removeValue(forKey:name) }
+            }
             limitation = "Repository history was unavailable. No work was attributed."
             var changes: [Change] = []
             let histories = live && uiWork ? await authorInventories(candidates) : nil
@@ -289,8 +324,15 @@ public enum WorkEvidence {
                     else { continue }
                     matches += 1
                     guard matches <= 6 else { break }
-                    guard let paths = git(name,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
-                            "--no-textconv","--name-status","--diff-filter=AM",fields[0],"--"]) else { return [] }
+                    let paths: Substring
+                    if let cached = histories?[name]?.edits?.byRevision[fields[0]] {
+                        indexedDiffs += 1
+                        paths = cached
+                    } else {
+                        guard let diff = git(name,["diff-tree","--root","-r","--no-commit-id","--no-renames","--no-ext-diff",
+                                "--no-textconv","--name-status","--diff-filter=AM",fields[0],"--"]) else { return [] }
+                        paths = diff[...]
+                    }
                     let edits = paths.split(separator:"\n").filter { $0.hasPrefix("A\t") || $0.hasPrefix("M\t") }
                     let ui = edits.map { String($0.dropFirst(2)) }.filter { path in
                         path.contains(#/(?i)\.(tsx|jsx|vue|svelte|css|scss|html|swift|dart)$/#) && safePath(path) &&
@@ -308,7 +350,7 @@ public enum WorkEvidence {
                 }
             }
             if changes.isEmpty && (2...64).contains(features.count) {
-                return matchingChange(in:candidates,features:features)
+                return await matchingChange(in:candidates,features:features)
             }
             guard active, let first = changes.first else {
                 limitation = "No matching change in the recent Git history checked."
@@ -340,7 +382,7 @@ public enum WorkEvidence {
                 focus.files = [file]
             }
             matched = focus
-            return result + architecture(focus,names:names)
+            return await result + architecture(focus,names:names)
         }
 
         private struct Edit {
@@ -441,20 +483,22 @@ public enum WorkEvidence {
                 component.removeAll(keepingCapacity:true)
             }
             var oldBlock = false, newBlock = false, lineNumber = 0
+            let boundary = #/^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+|class\s+|struct\s+|(?:const|let)\s+[A-Z]\w*\s*[^=]*=.*=>)/#
             for row in lines {
                 guard active else { return nil }
                 let added = row.first == "+", removed = row.first == "-"
                 if added || row.first == " " { lineNumber += 1 }
-                let starts = row.contains("/*") || row.contains("<!--")
-                let ends = row.contains("*/") || row.contains("-->")
-                if starts || ends {
-                    if !added { oldBlock = !ends }
-                    if !removed { newBlock = !ends }
-                    continue
+                if row.utf8.contains(UInt8(ascii:"/")) || row.utf8.contains(UInt8(ascii:"-")) {
+                    let ends = row.contains("*/") || row.contains("-->")
+                    if ends || row.contains("/*") || row.contains("<!--") {
+                        if !added { oldBlock = !ends }
+                        if !removed { newBlock = !ends }
+                        continue
+                    }
                 }
                 guard (removed || !newBlock), (added || !oldBlock), row.utf8.count < 1500 else { continue }
                 let text = row.dropFirst()
-                if !service, text.hasPrefix("}") || text.contains(#/^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+|class\s+|struct\s+|(?:const|let)\s+[A-Z]\w*\s*[^=]*=.*=>)/#) {
+                if !service, text.hasPrefix("}") || text.prefixMatch(of:boundary) != nil {
                     finish()
                 }
                 component.append((row,lineNumber))
@@ -539,6 +583,7 @@ public enum WorkEvidence {
         }
 
         func observation(_ line: String) -> String? {
+            guard line.utf8.contains(UInt8(ascii:"<")) else { return nil }
             if line.contains(#/<Suspense\s+fallback=\{null\}/#) { return "blank area while loading" }
             guard let tag = line.firstMatch(of:#/<(button|select|option|input|form|label|dialog|textarea|table|div|span|a|ul|li|nav|section)(?=[\s/>]|$)([^<>]*)/#) else { return nil }
             let control = ["button":"button","select":"selection menu","option":"choice","input":"entry field","form":"form",
@@ -563,16 +608,16 @@ public enum WorkEvidence {
                 .filter { $0.count >= 5 && !common.contains($0) }
         }
 
-        private mutating func matchingChange(in names: [String], features: Set<String>) -> [(String,String)] {
+        private mutating func matchingChange(in names: [String], features: Set<String>) async -> [(String,String)] {
             var matches: [(Change,Set<String>)] = []
             for name in names {
-                guard let history = pathInventory(name) else { return [] }
+                guard let (history,withStatus) = pathInventory(name) else { return [] }
                 for entry in history.split(separator:"\0") {
                     let lines = entry.split(separator:"\n")
                     guard let sha = lines.first, sha.wholeMatch(of:#/[a-f0-9]{40}/#) != nil else { return [] }
                     for item in lines.dropFirst() {
                         guard active else { return [] }
-                        let path = String(item)
+                        let path = String(item.dropFirst(withStatus ? 2 : 0))
                         guard path.utf8.count <= 170 else { continue }
                         let lower = path.lowercased()
                         guard features.lazy.filter({ lower.contains($0) }).prefix(2).count == 2,
@@ -596,7 +641,7 @@ public enum WorkEvidence {
             matched = hit
             let reason = "Possible project match for " + terms.sorted().joined(separator:", ") + ". Changed " +
                 hit.files[0] + ". Speaker, exact change and delivery unverified."
-            return [("Git \(hit.name) @ \(hit.sha.prefix(8))",reason)] + architecture(hit,names:[hit.name])
+            return await [("Git \(hit.name) @ \(hit.sha.prefix(8))",reason)] + architecture(hit,names:[hit.name])
         }
 
         // A commit on a side branch can be a tiny fix in a much larger change.
@@ -630,14 +675,14 @@ public enum WorkEvidence {
             }.sorted()
         }
 
-        func trace(_ change: Change, head: String, names: [String], catalog: [String]) -> [(String,String)] {
+        func trace(_ change: Change, head: String, names: [String], catalog: [String], paths: [String]?) -> [(String,String)] {
             let repo = change.name
             let allowed = trusted(names,catalog:catalog,families:[])
             guard allowed.contains(repo), revision(repo) == head else { return [] }
             var candidates = relatedRoutes(change.added,for:change)
             // A read actually used by the edited screen outranks a neighboring feature in a merge.
             if candidates.isEmpty, change.files.prefix(2).contains(where:{ $0.hasSuffix(".tsx") }),
-               let files = tree(repo,change.sha,screenTrace:true) {
+               let files = paths ?? tree(repo,change.sha,screenTrace:true) {
                 for path in change.files.prefix(2) {
                     let fact = ScreenDataTrace.follow(path,files:files) { file in
                         guard active, safePath(file) else { return nil }
@@ -707,9 +752,11 @@ public enum WorkEvidence {
             return active && revision(repo) == head ? facts : []
         }
 
-        func architecture(_ first: Change, names: [String]) -> [(String,String)] {
+        mutating func architecture(_ first: Change, names: [String]) async -> [(String,String)] {
             var result: [(String,String)] = []
-            guard let files = tree(first.name,first.sha) else { return result }
+            let trace = live && first.files.prefix(2).contains { $0.hasSuffix(".tsx") }
+            guard let files = tree(first.name,first.sha,screenTrace:trace) else { return result }
+            if trace { tracePaths = files }
             let source = "\(first.name) @ \(first.sha.prefix(8))"
             if let api = apiEvidence(first,tree:files) { result.append(("API \(source)",api)) }
             let workflows = files.filter { $0.hasPrefix(".github/workflows/") && $0.contains(#/(?i)(?:check|ci|build|deploy)[^/]*\.ya?ml$/#) }
@@ -721,10 +768,23 @@ public enum WorkEvidence {
                 result.append(("Workflows \(source)","\(paths).\(detail) Runs and deployment unverified."))
             }
             let topics = Set(first.files.prefix(3).flatMap { terms($0) })
-            if let key = MeetingContext.key(for:first.name), !topics.isEmpty {
-                for other in names where other != first.name && MeetingContext.key(for:other) == key && result.count < 6 {
-                    if let related = relatedEvidence(other,topics:topics) { result.append(related) }
+            guard let key = MeetingContext.key(for:first.name), !topics.isEmpty else { return result }
+            var peers = names.filter { $0 != first.name && MeetingContext.key(for:$0) == key }[...]
+            // Never read more peers than remaining evidence slots. Completion
+            // order must not change the citations sent to the model.
+            let scan = self
+            while active, !peers.isEmpty, result.count < 6 {
+                let batch = peers.prefix(min(3,6 - result.count))
+                let facts = await withTaskGroup(of:(String,(String,String)?).self) { group in
+                    for peer in batch {
+                        group.addTask { (peer,scan.relatedEvidence(peer,topics:topics)) }
+                    }
+                    var found = [String:(String,String)]()
+                    for await (peer,fact) in group { found[peer] = fact }
+                    return found
                 }
+                result += batch.compactMap { facts[$0] }
+                peers = peers.dropFirst(batch.count)
             }
             return result
         }
@@ -766,8 +826,7 @@ public enum WorkEvidence {
 
         func relatedEvidence(_ name: String, topics: Set<String>) -> (String,String)? {
             let related = topics.union(topics.map { $0.hasSuffix("s") ? String($0.dropLast()) : $0 + "s" })
-            guard let output = git(name,["rev-parse","--verify","refs/remotes/origin/HEAD^{commit}"]),
-                  let sha = output.split(separator:"\n").first.map(String.init), sha.wholeMatch(of:#/[a-f0-9]{40}/#) != nil,
+            guard let sha = revision(name),
                   let files = tree(name,sha,matching:related) else { return nil }
             let relevant = files.compactMap { path -> (String, Int)? in
                 let words = terms(path)

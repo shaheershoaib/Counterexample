@@ -106,8 +106,8 @@ final class SpeechLane {
 
 private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     let lane: SpeechLane
-    let disconnected: () -> Void
-    init(_ lane: SpeechLane, disconnected: @escaping () -> Void) {
+    let disconnected: (Error?) -> Void
+    init(_ lane: SpeechLane, disconnected: @escaping (Error?) -> Void) {
         self.lane = lane
         self.disconnected = disconnected
     }
@@ -116,16 +116,16 @@ private final class CaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate {
         guard type == .audio, sample.isValid, sample.dataReadiness == .ready,
               sample.numSamples > 0 else { return }
         let frames = AVAudioFrameCount(sample.numSamples)
-        guard let desc = sample.formatDescription else { disconnected(); return }
+        guard let desc = sample.formatDescription else { disconnected(nil); return }
         let format = AVAudioFormat(cmAudioFormatDescription:desc)
-        guard let pcm = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames) else { disconnected(); return }
+        guard let pcm = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:frames) else { disconnected(nil); return }
         pcm.frameLength = frames
         guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample,at:0,frameCount:Int32(frames),
-                 into:pcm.mutableAudioBufferList) == noErr else { disconnected(); return }
+                 into:pcm.mutableAudioBufferList) == noErr else { disconnected(nil); return }
         lane.feed(pcm)
     }
 
-    func stream(_ stream: SCStream, didStopWithError error: Error) { disconnected() }
+    func stream(_ stream: SCStream, didStopWithError error: Error) { disconnected(error) }
 }
 
 @MainActor
@@ -138,7 +138,23 @@ final class Listening: ObservableObject {
     private(set) var lanes: [AudioSource:SpeechLane] = [:]
     private var pending: [AudioSource:String] = [:]
     private var output: CaptureOutput?
-    private var stream: SCStream?
+    private enum MacState {
+        case idle, opening(UUID), running(() async throws -> Void), closing, failed
+        var changing: Bool {
+            switch self {
+            case .opening, .closing: return true
+            default: return false
+            }
+        }
+    }
+    private static let stopFailure = "Mac audio couldn’t stop cleanly. Quit and reopen Counterexample."
+    private var macWaiter: CheckedContinuation<Void,Never>?
+    private var macState: MacState = .idle {
+        didSet {
+            if macState.changing { return }
+            finishMacWait()
+        }
+    }
     private var engine: AVAudioEngine?
     var onTurn: ((AudioSource,String,Int?) -> Void)?
 
@@ -230,20 +246,69 @@ final class Listening: ObservableObject {
         let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
         guard token == run, let lane = lanes[.system] else { throw CancellationError() }
         guard let display = content.displays.first else { throw InputError.noDisplay }
-        let sink = CaptureOutput(lane) { [weak self] in
-            DispatchQueue.main.async {
-                guard let self, self.run == token else { return }
-                self.fail("Mac audio stopped. Check the output device and restart listening.")
-            }
-        }
+        let sink = CaptureOutput(lane,disconnected:macDisconnected())
         output = sink
         let filter = SCContentFilter(display:display,excludingWindows:[])
         let capture = SCStream(filter:filter,configuration:configuration(.system),delegate:sink)
         let queue = DispatchQueue(label:"Counterexample.Audio")
         try capture.addStreamOutput(sink,type:.audio,sampleHandlerQueue:queue)
-        stream = capture
-        try await capture.startCapture()
-        if token != run { try? await capture.stopCapture() }
+        try await openMac(start:{ try await capture.startCapture() },stop:{ try await capture.stopCapture() })
+    }
+
+    func macDisconnected() -> (Error?) -> Void {
+        let token = run
+        return { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.run == token else { return }
+                // didStopWithError already stopped the stream. A decode failure did not.
+                if error != nil { self.macState = .idle }
+                self.captureFailed(error,stage:"stream",message:"Mac audio stopped. Check the output device and restart listening.")
+            }
+        }
+    }
+
+    // Stop can arrive while ScreenCaptureKit is still starting. Keep ownership
+    // until that stream actually shuts down, even when the old run is gone.
+    func openMac(start: () async throws -> Void, stop: @escaping () async throws -> Void) async throws {
+        let token = run
+        macState = .opening(token)
+        do { try await start() } catch {
+            if case .opening(token) = macState { macState = .idle }
+            throw error
+        }
+        // A delegate stop can release this stream before startCapture returns.
+        guard case .opening(token) = macState else { return }
+        if token == run { macState = .running(stop) }
+        else { closeMac(stop) }
+    }
+
+    private func closeMac(_ stop: @escaping () async throws -> Void) {
+        macState = .closing
+        let token = run
+        Task {
+            do { try await stop(); macState = .idle }
+            catch {
+                Logger(subsystem:"local.counterexample.meetings",category:"audio")
+                    .error("Capture failed at stop code=\((error as NSError).code,privacy:.public)")
+                macState = .failed
+                if token == run, status == nil { problem = Self.stopFailure }
+            }
+        }
+    }
+
+    private func finishMacWait() {
+        macWaiter?.resume()
+        macWaiter = nil
+    }
+
+    private func captureFailed(_ error: Error?, stage: String, message: String) {
+        let cause = error as NSError?
+        Logger(subsystem:"local.counterexample.meetings",category:"audio")
+            .error("Capture failed at \(stage,privacy:.public) code=\(cause?.code ?? 0,privacy:.public)")
+        if cause?.domain == SCStreamErrorDomain, cause?.code == SCStreamError.Code.userDeclined.rawValue {
+            return fail("Check Screen & System Audio Recording for Counterexample in System Settings. If already allowed, quit and reopen the app or choose Microphone.")
+        }
+        fail(message)
     }
 
     @discardableResult
@@ -254,8 +319,25 @@ final class Listening: ObservableObject {
         status = "Starting…"
         let token = UUID()
         run = token
-        return Task {
+        return Task { [self] in
             guard token == run else { return }
+            if selected != .microphone {
+                if macState.changing {
+                    let deadline = ContinuousClock.now + .seconds(1)
+                    await withCheckedContinuation { waiter in
+                        macWaiter = waiter
+                        Task { [weak self] in
+                            try? await Task.sleep(until:deadline,clock:.continuous)
+                            guard let self, self.run == token else { return }
+                            self.finishMacWait()
+                        }
+                    }
+                    guard token == run else { return }
+                    if Task.isCancelled { return stop() }
+                    if ContinuousClock.now >= deadline { return fail("Mac audio is still closing. Try again in a moment.") }
+                }
+                guard case .idle = macState else { return fail(Self.stopFailure) }
+            }
             if selected != .system {
                 let allowed: Bool
                 switch inputs.microphoneStatus() {
@@ -290,21 +372,13 @@ final class Listening: ObservableObject {
                 status = selected.rawValue
             } catch {
                 guard token == run else { return }
-                Logger(subsystem:"local.counterexample.meetings",category:"audio")
-                    .error("Start failed at \(stage,privacy:.public) code=\((error as NSError).code,privacy:.public)")
-                if case InputError.noDisplay = error { return fail("No display for Mac audio.") }
-                if (error as NSError).domain == SCStreamErrorDomain,
-                   (error as NSError).code == SCStreamError.Code.userDeclined.rawValue {
-                    return fail("Check Screen & System Audio Recording for Counterexample in System Settings. If already allowed, quit and reopen the app or choose Microphone.")
-                }
-                fail(message)
+                if case InputError.noDisplay = error { message = "No display for Mac audio." }
+                captureFailed(error,stage:stage,message:message)
             }
         }
     }
 
     private func stopInputs() {
-        if let stream { Task { try? await stream.stopCapture() } }
-        stream = nil
         output = nil
         engine?.inputNode.removeTap(onBus:0)
         engine?.stop()
@@ -314,6 +388,8 @@ final class Listening: ObservableObject {
     func stop(keepLast: Bool = true) {
         run = UUID()
         starting = false
+        finishMacWait()
+        if case let .running(close) = macState { closeMac(close) }
         inputs.stop(self)
         lanes.values.forEach { $0.cancel() }
         lanes.removeAll()

@@ -154,7 +154,10 @@ struct TurnAdvice {
         guard let last = (investigation?.reason ?? reason).split(separator:"\n").last else { return nil }
         let detail = String(last)
         let screen = investigation == nil ? change : investigation?.change
-        guard (screen != nil && detail.contains(#/\[R\d+\]/#)) || detail.contains(#/\[D\d+\]/#) else { return nil }
+        let repository = detail.contains(#/\[R\d+\]/#)
+        let citations = detail.matches(of:#/\[(?:[A-L]|D\d+)\]/#)
+        guard !repository || screen != nil, repository || !citations.isEmpty,
+              citations.allSatisfy({ tag in evidence.contains { $0.hasPrefix(tag.0 + " ") } }) else { return nil }
         let text = detail.replacing(#/ *\[(?:[RD]\d+|[A-L])\]/#,with:"").trimmingCharacters(in:.whitespacesAndNewlines)
         guard let clean = OnDevice.clean(text,statement:true), !clean.contains(#/[\[\]*]/#),
               Coach.natural(clean,wordLimit:42), !ModelReview.repeatsLive(clean,prior:line) else { return nil }
@@ -701,7 +704,7 @@ final class ReviewRun: ObservableObject {
                         result = repeated ? "" : advice.answer
                         if material.currentSources() { change = changes.cited(in:result) }
                         if line != nil, !workTimedOut, !canRetryWork,
-                           advice.example != nil || change != nil || !documentLabels.isEmpty {
+                           advice.example != nil || change != nil || !passages.isEmpty {
                             example = advice.example
                             preparedFrom = material.turnID
                             reuseAllowed = material.reuseAllowed
