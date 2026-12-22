@@ -391,7 +391,7 @@ final class ReviewRun: ObservableObject {
             let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
             let guidance = """
             End of evidence. PASS if the stated work is already covered. A related edit cannot expand the claim.
-            For estimates, say which work the verified setting simplified and what delivery involves. The opening must name both planned endpoint work and signed-in permissions when the evidence makes both relevant. Keep new distinct from changed. Never assume missing work. For readiness lead with the action's outcome.
+            Say a complete sentence to the speaker. Avoid commands or shorthand. For estimates use two short sentences on the same line. First name the verified setting (prototype if established) and what was quick there. Then explain the work in the plan for the real app. The opening must name both planned endpoint work and signed-in permissions when supported and relevant. Keep new distinct from changed. Never assume missing work. For readiness lead with the action's outcome.
             In the example name the screen and prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
             """
             return (record,guidance,change)
