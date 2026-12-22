@@ -1,9 +1,588 @@
 import XCTest
 import CryptoKit
-import Engine
+import LocalAuthentication
+import Security
+@testable import Engine
 @testable import Counterexample
 
 final class DeskTests: XCTestCase {
+    @MainActor func testOnlyAuthorizedCodexLiveCanPrepareTheSelectedModel() {
+        let settings = ReviewSettings()
+        XCTAssertNil(settings.codexPreparation)
+        settings.liveEnabled = true
+        XCTAssertEqual(settings.codexPreparation?.model,"gpt-6.2-sol")
+        XCTAssertEqual(settings.codexPreparation?.parallel,true)
+        settings.search = .off
+        XCTAssertNil(settings.codexPreparation)
+        settings.model = "fictional-model"
+        settings.liveEnabled = true
+        XCTAssertEqual(settings.codexPreparation?.model,"fictional-model")
+        XCTAssertEqual(settings.codexPreparation?.parallel,false)
+        settings.search = .preview
+        settings.liveEnabled = true
+        XCTAssertNil(settings.codexPreparation)
+        settings.search = .automatic
+        settings.provider = .openAI
+        settings.key = "fictional-model"
+        settings.liveEnabled = true
+        XCTAssertNil(settings.codexPreparation)
+        settings.provider = .codex
+        settings.liveEnabled = true
+        XCTAssertNil(settings.codexPreparation,"Never pass a pasted API key during preparation")
+        settings.model = ""
+        settings.liveEnabled = true
+        XCTAssertEqual(settings.codexPreparation?.model,"gpt-6.2-sol")
+        settings.endMeeting()
+        XCTAssertNil(settings.codexPreparation)
+    }
+
+    @MainActor func testQueuedSnapshotCannotRestoreADeletionOrReverseAnEdit() throws {
+        for operation in ["delete","rename","assign","move"] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let folder = root.appendingPathComponent("History"), held = root.appendingPathComponent("Held")
+            defer { try? FileManager.default.removeItem(at:root) }
+            let desk = Desk(), archive = HistoryStore(directory:folder,key:SymmetricKey(size:.bits256))
+            desk.openHistory(archive)
+            desk.hear("First turn.",speaker:.others,voice:1)
+            let id = desk.current.id, first = try XCTUnwrap(desk.current.turns.first)
+            XCTAssertTrue(desk.currentSaved)
+            try FileManager.default.moveItem(at:folder,to:held)
+            try Data().write(to:folder)
+            desk.hear("Unsaved turn.",speaker:.others,voice:2)
+            var expected = desk.current
+            desk.reset()
+            XCTAssertEqual(desk.pendingCount,1)
+            try FileManager.default.removeItem(at:folder)
+            try FileManager.default.moveItem(at:held,to:folder)
+            switch operation {
+            case "delete": desk.deleteMeeting(id)
+            case "rename":
+                desk.rename(id,voice:1,name:"Alex")
+                expected.names[1] = "Alex"
+            case "assign":
+                desk.assign(id,turn:first.id,voice:3)
+                expected.turns[0].voice = 3
+            default:
+                desk.move(id,to:"custom:demo")
+                expected.project = "custom:demo"
+            }
+            XCTAssertEqual(desk.pendingCount,0)
+            desk.retryPendingSaves()
+            XCTAssertEqual(try archive.load(),operation == "delete" ? [] : [expected])
+        }
+    }
+
+    @MainActor func testMemoryWaitsForConsentThenOnlyTriesSilentlyOnSameBuild() async throws {
+        let name = UUID().uuidString, build = Data([1,2,3])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:name))
+        defer { defaults.removePersistentDomain(forName:name); try? FileManager.default.removeItem(at:root) }
+        let key = SymmetricKey(size:.bits256), prior = Conversation()
+        try HistoryStore(directory:root,key:key).save(prior)
+        let archive = HistoryStore(directory:root), desk = Desk(defaults:defaults)
+        var calls = 0
+        archive.readKey = { _ in
+            XCTAssertFalse(Thread.isMainThread)
+            calls += 1
+            return calls == 1 ? (errSecUserCanceled,nil) : (errSecSuccess,key.withUnsafeBytes { Data($0) })
+        }
+        desk.startHistory(archive,buildID:build)
+        XCTAssertEqual(desk.memoryState,.locked)
+        XCTAssertNil(desk.historyTask)
+        desk.unlockMemory()
+        desk.unlockMemory()
+        await desk.historyTask?.value
+        XCTAssertEqual(desk.historyError,"Unlock cancelled.")
+        desk.hear("Retained until unlock.")
+        desk.reset()
+        desk.retaining = false
+        desk.hear("Do not save this.")
+        desk.reset()
+        desk.hear("Active retained meeting.")
+        desk.draft = "Still typing"
+        XCTAssertEqual(calls,1)
+        XCTAssertTrue(desk.records.isEmpty)
+        desk.unlockMemory()
+        await desk.historyTask?.value
+        XCTAssertEqual(calls,2)
+        XCTAssertEqual(desk.memoryState,.ready)
+        XCTAssertTrue(desk.historyError.isEmpty)
+        XCTAssertEqual(desk.draft,"Still typing")
+        let records = try archive.load()
+        XCTAssertEqual(records.count,3)
+        XCTAssertTrue(records.contains(prior))
+        XCTAssertTrue(records.contains(desk.current))
+        XCTAssertTrue(records.contains { $0.matches("Retained until unlock") })
+        XCTAssertFalse(records.contains { $0.matches("Do not save") })
+
+        let denied = HistoryStore(directory:root)
+        denied.readKey = { query in
+            let context = query[kSecUseAuthenticationContext as String] as? LAContext
+            XCTAssertTrue(context?.interactionNotAllowed == true)
+            calls += 1
+            return (errSecInteractionNotAllowed,nil)
+        }
+        let changed = Desk(defaults:defaults)
+        changed.startHistory(denied,buildID:Data([4,5]))
+        XCTAssertNil(changed.historyTask)
+        let next = Desk(defaults:defaults)
+        next.startHistory(denied,buildID:build)
+        await next.historyTask?.value
+        XCTAssertEqual(next.memoryState,.locked)
+        next.hear("No extra prompts")
+        next.reset()
+        next.hear("Still no prompts")
+        let later = Desk(defaults:defaults)
+        later.startHistory(denied,buildID:build)
+        XCTAssertNil(later.historyTask)
+        XCTAssertEqual(calls,3)
+        XCTAssertEqual(try archive.load(),records)
+    }
+
+    @MainActor func testSlowMemoryUnlockKeepsLiveResponsiveAndSkipsMemoryOff() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let desk = Desk(), archive = HistoryStore(directory:root)
+        let started = expectation(description:"Synthetic Keychain pending"), resume = DispatchSemaphore(value:0)
+        archive.readKey = { _ in
+            started.fulfill()
+            XCTAssertEqual(resume.wait(timeout:.now() + 3),.success)
+            return (errSecSuccess,Data(count:32))
+        }
+        desk.startHistory(archive,buildID:nil)
+        desk.unlockMemory()
+        await fulfillment(of:[started],timeout:2)
+        XCTAssertEqual(desk.memoryState,.opening)
+        desk.manual = true
+        desk.retaining = false
+        desk.hear("Stay private.")
+        desk.draft = "Do not clear"
+        desk.unlockMemory()
+        resume.signal()
+        await desk.historyTask?.value
+        XCTAssertEqual(desk.memoryState,.ready)
+        XCTAssertFalse(desk.retaining)
+        XCTAssertEqual(desk.draft,"Do not clear")
+        XCTAssertEqual(desk.meeting.turns.last?.text,"Stay private.")
+        XCTAssertTrue(try archive.load().isEmpty)
+    }
+
+    @MainActor func testAuthorizedCopyOpensCallEarlyAndRejoinsUntilRefresh() async throws {
+        let desk = Desk(), start = Date()
+        let link = try XCTUnwrap(URL(string:"https://meet.google.com/abc-defg-hij"))
+        let remote = Appointment(title:"Demo",start:start,end:start + 1200,
+                                 calendarInvite:"https://www.google.com/calendar/event?eid=synthetic",calendarUID:"id")
+        let local = Appointment(title:"Demo",start:start,end:start + 1200,joinURL:link,calendarUID:"id")
+        var now = start - 3600, opened = [URL]()
+        desk.agendaNow = { now }
+        desk.openMeeting = { opened.append($0); return true }
+        desk.readAgenda = { _ in Appointment.resolvingCalls([remote]) { [local] } }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        let call = try XCTUnwrap(desk.agenda.first)
+        XCTAssertEqual(desk.joinLabel(call),"Join")
+        desk.join(call)
+        let other = Appointment(title:"Demo",start:start,end:start + 1200,joinURL:link,calendarUID:"other")
+        XCTAssertEqual(desk.joinLabel(other),"Join")
+        now = start + 900
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.joinLabel(call),"Rejoin")
+        desk.join(call)
+        desk.readAgenda = { _ in Appointment.resolvingCalls([remote]) { [] } }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.join(call)
+        XCTAssertEqual(opened,[link,link])
+        XCTAssertEqual(desk.agenda,[remote])
+        XCTAssertEqual(desk.joinLabel(remote),"Open invite")
+    }
+
+    @MainActor func testOpenInvitePreservesCallStateAndRejectsRevocationOrExpiry() async throws {
+        let desk = Desk(), end = Date()
+        let invite = "https://www.google.com/calendar/event?eid=syntheticToken"
+        let event = Appointment(title:"Planning",start:end - 600,end:end,calendarInvite:invite)
+        let changed = Appointment(title:event.title,start:event.start,end:end,calendarInvite:invite + "2")
+        var now = end + 840, opened: [URL] = []
+        desk.agendaNow = { now }
+        desk.readAgenda = { _ in [event] }
+        desk.openMeeting = { opened.append($0); return false }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.meetingCues.first?.phase,.recent)
+        desk.join(event)
+        XCTAssertEqual(desk.agendaStatus,"Could not open the calendar invite.")
+        XCTAssertTrue(desk.joined.isEmpty)
+        desk.openMeeting = { opened.append($0); return true }
+        desk.checking = true
+        let current = Appointment(title:"Current",start:now - 60,end:now + 60)
+        desk.choices = [current]
+        desk.appointment = current
+        desk.join(event)
+        XCTAssertTrue(desk.agendaStatus.isEmpty)
+        XCTAssertEqual(desk.joinLabel(event),"Open invite")
+        XCTAssertNil(desk.nextCallEvent)
+        XCTAssertTrue(desk.checking)
+        XCTAssertTrue(desk.joined.isEmpty)
+        XCTAssertEqual(desk.appointment,current)
+        XCTAssertEqual(desk.choices,[current])
+        XCTAssertNil(desk.audio.status)
+        desk.readAgenda = { _ in [changed] }
+        desk.refreshAgenda(now)
+        desk.join(event)
+        await desk.agendaTask?.value
+        desk.join(event)
+        now = end + Appointment.joinGrace
+        desk.join(changed)
+        desk.advanceAgenda(at:now)
+        XCTAssertTrue(desk.agenda.isEmpty)
+        XCTAssertEqual(opened.map(\.absoluteString),[invite,invite])
+    }
+
+    @MainActor func testUnusedJoinCannotBlockALaterMeeting() async {
+        for manual in [true,false] {
+            let desk = Desk()
+            var now = Date()
+            let future = Appointment(title:"Future",start:now + 12000,end:now + 12600,
+                                     joinURL:URL(string:"https://zoom.us/j/987654321"))
+            let current = Appointment(title:"Design",start:now + 3550,end:now + 4200)
+            desk.agendaNow = { now }
+            desk.readAgenda = { _ in [future,current] }
+            desk.openMeeting = { $0 == future.joinURL }
+            desk.refreshAgenda(now)
+            await desk.agendaTask?.value
+            desk.join(future)
+            now += 3600
+            if manual { desk.checkCalendar() } else {
+                desk.observe("Teams",now:now)
+                now += 3
+                desk.observe("Teams",now:now)
+            }
+            await desk.calendarTask?.value
+            XCTAssertEqual(desk.appointment,current)
+            XCTAssertEqual(desk.joinLabel(future),"Rejoin")
+        }
+    }
+
+    @MainActor func testDetectionCrossingGraceCutoffDoesNotFallbackToUnrelatedEvent() async {
+        let desk = Desk()
+        var now = Date()
+        let unrelated = Appointment(title:"Design",start:now - 60,end:now + 600)
+        let target = Appointment(title:"Planning",start:now - 1200,end:now - 899,
+                                 joinURL:URL(string:"https://zoom.us/j/987654321"))
+        desk.agendaNow = { now }
+        desk.readAgenda = { _ in [unrelated,target] }
+        desk.openMeeting = { $0 == target.joinURL }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.join(target)
+        now += 3
+        desk.observe("Zoom",now:now)
+        desk.advanceAgenda(at:now)
+        XCTAssertEqual(desk.agenda,[unrelated])
+        now += 3
+        desk.observe("Zoom",now:now)
+        await desk.calendarTask?.value
+        XCTAssertEqual(desk.client,"Zoom")
+        XCTAssertNil(desk.appointment)
+    }
+
+    @MainActor func testOpeningDuringPendingCheckSuppressesLateAutomaticSelection() async {
+        let desk = Desk(), now = Date()
+        let unrelated = Appointment(title:"Design",start:now - 60,end:now + 600)
+        let target = Appointment(title:"Planning",start:now + 1200,end:now + 1800,
+                                 joinURL:URL(string:"https://zoom.us/j/987654321"))
+        desk.readAgenda = { _ in [unrelated,target] }
+        desk.openMeeting = { $0 == target.joinURL }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.observe("Zoom",now:now)
+        desk.observe("Zoom",now:now + 3)
+        XCTAssertTrue(desk.checking)
+        desk.join(target)
+        await desk.calendarTask?.value
+        XCTAssertFalse(desk.checking)
+        XCTAssertNil(desk.appointment)
+        XCTAssertEqual(desk.client,"Zoom")
+    }
+
+    @MainActor func testFailedOpenNeverStealsTheFollowingCallMatch() async {
+        let desk = Desk(), now = Date()
+        let active = Appointment(title:"Design",start:now - 60,end:now + 600)
+        let target = Appointment(title:"Planning",start:now + 1200,end:now + 1800,
+                                 joinURL:URL(string:"https://zoom.us/j/987654321"))
+        desk.readAgenda = { _ in [active,target] }
+        desk.openMeeting = { _ in false }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.join(target)
+        desk.observe("Zoom",now:now)
+        desk.observe("Zoom",now:now + 3)
+        await desk.calendarTask?.value
+        XCTAssertEqual(desk.appointment,active)
+        XCTAssertEqual(desk.joinLabel(target),"Join")
+    }
+
+    @MainActor func testExplicitOpenNeverAttachesAnotherCurrentMeeting() async {
+        for offset in [-700.0,120.0] {
+            let desk = Desk(), now = Date()
+            let unrelated = Appointment(title:"Design",start:now - 600,end:now + 600,notes:"Other client",
+                                        joinURL:URL(string:"https://zoom.us/j/123456789"))
+            let target = Appointment(title:"Planning",start:now + offset,end:now + offset + 600,
+                                     joinURL:URL(string:"https://zoom.us/j/987654321"))
+            desk.agendaNow = { now }
+            desk.readAgenda = { _ in [unrelated,target] }
+            desk.openMeeting = { $0 == target.joinURL }
+            desk.refreshAgenda(now)
+            await desk.agendaTask?.value
+            desk.join(target)
+            desk.observe("Zoom",now:now)
+            desk.observe("Zoom",now:now + 3)
+            await desk.calendarTask?.value
+            XCTAssertEqual(desk.client,"Zoom")
+            XCTAssertNil(desk.appointment)
+            XCTAssertTrue(desk.foundSources.isEmpty)
+            XCTAssertTrue(desk.choices.isEmpty)
+            XCTAssertEqual(desk.joinLabel(unrelated),"Join")
+            XCTAssertEqual(desk.joinLabel(target),"Rejoin")
+        }
+    }
+
+    @MainActor func testExplicitOpenPreservesCurrentCallUntilTransferAndSelectsOnlyChosenOverlap() async {
+        let desk = Desk(), now = Date()
+        let first = Appointment(title:"Design",start:now - 600,end:now + 600,notes:"Other client")
+        let target = Appointment(title:"Planning",start:now - 300,end:now + 300,notes:"Selected client",
+                                 joinURL:URL(string:"https://zoom.us/j/987654321"))
+        desk.readAgenda = { _ in [first] }
+        desk.openMeeting = { $0 == target.joinURL }
+        desk.observe("Teams",now:now)
+        desk.observe("Teams",now:now + 3)
+        await desk.calendarTask?.value
+        XCTAssertEqual(desk.appointment,first)
+        desk.readAgenda = { _ in [first,target] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.join(target)
+        XCTAssertEqual(desk.client,"Teams")
+        XCTAssertEqual(desk.appointment,first)
+        XCTAssertFalse(desk.ended)
+        desk.observe("Zoom",now:now + 6)
+        desk.observe("Zoom",now:now + 9)
+        await desk.calendarTask?.value
+        XCTAssertEqual(desk.client,"Zoom")
+        XCTAssertEqual(desk.appointment,target)
+        XCTAssertTrue(desk.choices.isEmpty)
+        XCTAssertFalse(desk.foundSources.contains { $0.1.contains("Other client") })
+    }
+
+    @MainActor func testOverlapChangesAndExpiryInvalidateEarlierMenuActions() async {
+        let desk = Desk()
+        var now = Date()
+        let first = Appointment(title:"Design",start:now - 60,end:now + 100,notes:"Stale")
+        let second = Appointment(title:"Planning",start:now - 60,end:now + 60)
+        desk.readAgenda = { _ in [first,second] }
+        desk.agendaNow = { now }
+        desk.checkCalendar()
+        await desk.calendarTask?.value
+        XCTAssertEqual(desk.choices,[first,second])
+        desk.readAgenda = { _ in [second] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.choices,[second])
+        desk.selectEvent(first)
+        XCTAssertNil(desk.appointment)
+        now += 60
+        desk.selectEvent(second)
+        XCTAssertNil(desk.appointment)
+        desk.advanceAgenda(at:now)
+        XCTAssertTrue(desk.choices.isEmpty)
+        XCTAssertTrue(desk.foundSources.isEmpty)
+    }
+
+    @MainActor func testTypedDraftSurvivesScheduledEndWithoutKeepingOldAgenda() async {
+        let desk = Desk(), now = Date()
+        let event = Appointment(title:"Design",start:now - 60,end:now + 60,notes:"Previous client")
+        desk.readAgenda = { _ in [event] }
+        desk.observe("Zoom",now:now)
+        desk.observe("Zoom",now:now + 3)
+        await desk.calendarTask?.value
+        XCTAssertEqual(desk.appointment,event)
+        desk.manual = true
+        desk.draft = "My notes"
+        desk.manualSources = [("Notes","Keep these")]
+        desk.observe("Zoom",now:event.end)
+        XCTAssertEqual(desk.draft,"My notes")
+        XCTAssertTrue(desk.manual)
+        XCTAssertNil(desk.appointment)
+        XCTAssertTrue(desk.foundSources.isEmpty)
+        XCTAssertEqual(desk.manualSources.first?.1,"Keep these")
+    }
+
+    @MainActor func testCurrentCalendarEntryWinsOverGraceDuplicateRegardlessOfOrderOrLink() async {
+        let now = Date()
+        let old = Appointment(title:"Design",start:now - 600,end:now - 50,joinURL:URL(string:"https://zoom.us/j/123456789"))
+        for url in [URL(string:"https://zoom.us/j/987654321"),nil] {
+            let active = Appointment(title:old.title,start:old.start,end:now + 60,joinURL:url)
+            for events in [[old,active],[active,old]] {
+                let desk = Desk()
+                desk.readAgenda = { _ in events }
+                desk.openMeeting = { _ in XCTFail("Stale duplicate opened"); return false }
+                desk.refreshAgenda(now)
+                await desk.agendaTask?.value
+                XCTAssertEqual(desk.agenda,[active])
+                XCTAssertEqual(Appointment.current(desk.agenda,at:now),[active])
+                desk.join(old)
+            }
+        }
+    }
+
+    @MainActor func testDelayedAgendaAfterStartSkipsReminderAndRejectsExpiredCache() async {
+        let desk = Desk(), start = Date() + 60
+        let event = Appointment(title:"Demo",start:start,end:start + 1200,joinURL:URL(string:"https://zoom.us/j/123456789"))
+        var now = start - 60
+        desk.agendaNow = { now }
+        desk.openMeeting = { _ in XCTFail("Expired calendar"); return false }
+        desk.readAgenda = { _ in now = start + 5; return [event] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertTrue(desk.meetingReminder.isEmpty)
+        XCTAssertEqual(desk.meetingCues.first?.phase,.current)
+        now = start + 300
+        desk.join(event)
+        desk.readAgenda = { _ in now += 360; return [event] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertTrue(desk.agenda.isEmpty)
+        XCTAssertTrue(desk.meetingCues.isEmpty)
+    }
+
+    @MainActor func testReminderOnceThenLateJoinAndRejoinWithoutChangingDraft() async throws {
+        let desk = Desk(), start = Date() + 150
+        let link = try XCTUnwrap(URL(string:"https://meet.google.com/abc-defg-hij"))
+        let event = Appointment(title:"Review",start:start,end:start + 1800,joinURL:link)
+        var now = start - 150, opens: [URL] = [], reads = 0
+        desk.agendaNow = { now }
+        desk.readAgenda = { _ in reads += 1; return [event] }
+        desk.openMeeting = { opens.append($0); return true }
+        desk.manual = true
+        desk.draft = "Keep this"
+        desk.surface = .check
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertTrue(desk.meetingCues.isEmpty)
+        now = start - 120
+        desk.advanceAgenda(at:now)
+        XCTAssertEqual(desk.meetingReminder,[event])
+        XCTAssertEqual(desk.meetingCues.first?.phase,.soon)
+        desk.meetingReminder = []
+        desk.advanceAgenda(at:now + 3)
+        XCTAssertEqual(reads,1)
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertTrue(desk.meetingReminder.isEmpty)
+        XCTAssertTrue(opens.isEmpty)
+        now = start + 60
+        desk.advanceAgenda(at:now)
+        XCTAssertEqual(desk.meetingCues.first?.phase,.current)
+        XCTAssertEqual(desk.joinLabel(event),"Join")
+        desk.join(event)
+        XCTAssertEqual(desk.joinLabel(event),"Rejoin")
+        desk.join(event)
+        XCTAssertEqual(opens,[link,link])
+        XCTAssertEqual(desk.draft,"Keep this")
+        XCTAssertEqual(desk.surface,.check)
+        XCTAssertNil(desk.audio.status)
+        XCTAssertNil(desk.modal)
+        XCTAssertNil(desk.client)
+        XCTAssertNil(desk.appointment)
+    }
+
+    @MainActor func testReminderFollowsOverlapsPauseAndChangedLinks() async throws {
+        let desk = Desk(), now = Date()
+        let event = Appointment(title:"Demo",start:now + 90,end:now + 300,joinURL:URL(string:"https://zoom.us/j/123456789"))
+        let changed = Appointment(title:"Demo",start:event.start,end:event.end,joinURL:URL(string:"https://zoom.us.example.com/j/123456789"))
+        let second = Appointment(title:"Sync",start:event.start,end:event.end)
+        desk.agendaNow = { now }
+        desk.openMeeting = { _ in XCTFail("Obsolete meeting link"); return false }
+        desk.readAgenda = { _ in [event,second,event] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.meetingReminder,[event,second])
+        desk.readAgenda = { _ in [changed] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertTrue(desk.meetingReminder.isEmpty)
+        XCTAssertEqual(desk.meetingCues.map(\.event),[changed])
+        XCTAssertNil(desk.joinLabel(changed))
+        desk.join(event)
+        desk.join(changed)
+        desk.readAgenda = { _ in [event] }
+        desk.refreshAgenda(now)
+        let old = desk.agendaTask
+        desk.toggleDetection()
+        await old?.value
+        XCTAssertTrue(desk.meetingCues.isEmpty)
+        XCTAssertTrue(desk.meetingReminder.isEmpty)
+        desk.join(event)
+        desk.toggleDetection()
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertTrue(desk.meetingReminder.isEmpty)
+        XCTAssertEqual(desk.joinLabel(event),"Join")
+    }
+
+    @MainActor func testDetectedCallMatchedLateCanRejoinUntilGraceEnds() async {
+        let desk = Desk(), end = Date() + 60
+        let event = Appointment(title:"Design",start:end - 1200,end:end,joinURL:URL(string:"https://zoom.us/j/123456789"))
+        var now = end - 60, opens = 0
+        desk.agendaNow = { now }
+        desk.readAgenda = { _ in [event] }
+        desk.openMeeting = { _ in opens += 1; return true }
+        desk.observe("Zoom",now:now - 3)
+        desk.observe("Zoom",now:now)
+        await desk.calendarTask?.value
+        XCTAssertEqual(desk.appointment,event)
+        XCTAssertTrue(desk.meetingReminder.isEmpty)
+        desk.finishCall()
+        XCTAssertTrue(desk.ended)
+        XCTAssertNil(desk.appointment)
+        XCTAssertEqual(desk.joinLabel(event),"Rejoin")
+        desk.reset()
+        now = end + 899
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.meetingCues.first?.phase,.recent)
+        XCTAssertTrue(Appointment.current(desk.agenda,at:now).isEmpty)
+        XCTAssertEqual(desk.joinLabel(event),"Rejoin")
+        desk.join(event)
+        now = end + 900
+        desk.join(event)
+        desk.advanceAgenda(at:now)
+        XCTAssertEqual(opens,1)
+        XCTAssertTrue(desk.meetingCues.isEmpty)
+        XCTAssertTrue(desk.agenda.isEmpty)
+    }
+
+    @MainActor func testRecentlyEndedMeetingRemainsJoinableOnlyWhileStillListed() async throws {
+        let desk = Desk(), now = Date()
+        let link = try XCTUnwrap(URL(string:"https://meet.google.com/abc-defg-hij"))
+        let event = Appointment(title:"Design",start:now - 1800,end:now - 840,joinURL:link)
+        var opened: [URL] = []
+        desk.openMeeting = { opened.append($0); return true }
+        desk.readAgenda = { _ in [event] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        XCTAssertEqual(desk.agenda,[event])
+        desk.join(event)
+        XCTAssertEqual(opened,[link])
+        desk.readAgenda = { _ in [] }
+        desk.refreshAgenda(now)
+        await desk.agendaTask?.value
+        desk.join(event)
+        XCTAssertEqual(opened,[link])
+        XCTAssertNil(desk.audio.status)
+    }
+
     @MainActor func testLivePromptIsVisibleWhileTypingAndPreservesTheSession() {
         let desk = Desk(), now = Date()
         desk.manual = true

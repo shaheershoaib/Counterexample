@@ -21,8 +21,9 @@ struct MeetingAI: View {
                         Spacer()
                     }
                     if let last = desk.meeting.turns.last, !run.busy,
-                       run.advice(for:last.id) == nil || !run.error.isEmpty {
-                        Button(run.error.isEmpty ? "Review latest" : "Retry") { desk.reviewLastTurn() }
+                       run.advice(for:last.id) == nil || !run.error.isEmpty || (run.turnID == last.id && run.canRetryWork) {
+                        Button(run.error.isEmpty && !run.canRetryWork ? "Review latest" : "Retry") { desk.reviewLastTurn() }
+                            .disabled(desk.folderAccess == .checking && run.canRetryWork)
                             .help("Enable AI for this meeting and review the latest statement")
                     }
                 } else if settings.ready {
@@ -38,6 +39,9 @@ struct MeetingAI: View {
                     Button("Set up " + settings.provider.rawValue) { desk.showingSettings = true }
                 }
             }.font(.callout.weight(.medium))
+            if settings.liveEnabled && desk.folderAccess == .checking {
+                Text("Checking Git folder access…").font(.caption).foregroundStyle(.secondary)
+            }
             if settings.canAdvise && !settings.liveEnabled {
                 Text(settings.provider == .apple ? "Review runs on this Mac." :
                      "Enabling AI or reviewing shares this meeting’s recent turns and matching evidence with " + settings.provider.rawValue + ".")
@@ -89,6 +93,9 @@ struct TypedConversation: View {
             .onChange(of:desk.meeting.turns.last?.id) {
                 if nearBottom || desk.meeting.turns.last?.speaker == .typed { reader.scrollTo("latest",anchor:.bottom) }
             }
+            .onChange(of:run.checkingExample) {
+                if run.checkingExample && nearBottom { reader.scrollTo("latest",anchor:.bottom) }
+            }
             .onChange(of:run.busy) {
                 if !run.busy && nearBottom { reader.scrollTo("latest",anchor:.bottom) }
             }
@@ -99,7 +106,7 @@ struct TypedConversation: View {
         if let line = advice.line {
             let ask = line.hasSuffix("?")
             HStack {
-                Label(advice.raised ? (ask ? "Asked" : "Said") : (ask ? "Ask this" : "Say this"),systemImage:"bubble.left")
+                Label(advice.raised ? (ask ? "Asked" : "Said") : advice.prepared ? "Say why" : (ask ? "Ask this" : "Say this"),systemImage:"bubble.left")
                     .font(.callout.weight(.semibold)).foregroundStyle(ink)
                 Spacer()
                 Button("Copy") { desk.copy(line) }.buttonStyle(.borderless)
@@ -111,10 +118,7 @@ struct TypedConversation: View {
             Text(verbatim:line).font(current ? .questionTitle : .system(size:18,weight:.medium,design:.serif))
                 .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
         }
-        if !advice.reason.isEmpty {
-            Text(verbatim:advice.reason).font(.readingBody).foregroundStyle(.secondary)
-                .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-        }
+        LiveSupport(advice:advice,copy:desk.copy)
         if !advice.status.isEmpty && (!current || run.quiet) {
             Text(advice.status).font(.callout).foregroundStyle(.secondary)
         }

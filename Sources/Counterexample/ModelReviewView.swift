@@ -41,9 +41,10 @@ final class ReviewSettings: ObservableObject {
     let live = ReviewRun(coaching:true)
     let checkRun = ReviewRun()
     private var startedMeeting = false
+    var onEnable: (() -> Void)?
     @Published var liveEnabled = false {
         didSet {
-            if liveEnabled { startedMeeting = true }
+            if liveEnabled { startedMeeting = true; onEnable?() }
             else { live.withdraw() }
         }
     }
@@ -73,6 +74,11 @@ final class ReviewSettings: ObservableObject {
     var modelLabel: String {
         if provider == .apple { return "On this Mac" }
         return provider == .codex && model.isEmpty ? "gpt-6.2-sol" : model
+    }
+
+    var codexPreparation: (model: String, parallel: Bool)? {
+        guard liveEnabled, canAdvise, provider == .codex, !containsKey(in:"") else { return nil }
+        return (modelLabel,search == .automatic)
     }
 
     var previewsCheck: Bool { provider != .apple && search == .preview }
@@ -110,6 +116,12 @@ final class ReviewSettings: ObservableObject {
 struct ReviewMaterial {
     var documents: [(String,String)] = []
     var evidenceCount = 0
+    var subject: Set<String>?
+    var earlier: String?
+    var currentSources: @MainActor () -> Bool = { true }
+    var reuseAllowed: @MainActor () -> Bool = { false }
+    var heardQuestion: String?
+    var previousSuggestion: String?
     var work: (() async -> WorkEvidence.Snapshot)?
     var turnID: UUID?
     var passages: [String] = []
@@ -117,13 +129,40 @@ struct ReviewMaterial {
 }
 
 // Ephemeral. Never serialize prompts or model output into meeting history.
+struct LiveExample {
+    let line: String
+    let reason: String
+    var change: WorkEvidence.ScreenChange?
+}
+
 struct TurnAdvice {
     let line: String?
     let reason: String
     let evidence: [String]
     let limitation: String?
-    let status: String
+    var status: String
     var raised = false
+    var example: String?
+    var prepared = false
+    var investigation: LiveExample?
+    var change: WorkEvidence.ScreenChange?
+
+    // Keep the checked references on the proof, out of the words to say aloud.
+    var spokenExample: String? {
+        guard !prepared, let line else { return nil }
+        // A later review can confirm the opening and append a more specific reason.
+        guard let last = (investigation?.reason ?? reason).split(separator:"\n").last else { return nil }
+        let detail = String(last)
+        let screen = investigation == nil ? change : investigation?.change
+        let repository = detail.contains(#/\[R\d+\]/#)
+        let citations = detail.matches(of:#/\[(?:[A-L]|D\d+)\]/#)
+        guard !repository || screen != nil, repository || !citations.isEmpty,
+              citations.allSatisfy({ tag in evidence.contains { $0.hasPrefix(tag.0 + " ") } }) else { return nil }
+        let text = detail.replacing(#/ *\[(?:[RD]\d+|[A-L])\]/#,with:"").trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let clean = OnDevice.clean(text,statement:true), !clean.contains(#/[\[\]*]/#),
+              Coach.natural(clean,wordLimit:42), !ModelReview.repeatsLive(clean,prior:line) else { return nil }
+        return clean
+    }
 }
 
 @MainActor
@@ -132,6 +171,7 @@ final class ReviewRun: ObservableObject {
     @Published private(set) var answer = ""
     @Published private(set) var quiet = false
     @Published private(set) var workTimedOut = false
+    private(set) var canRetryWork = false
     private var line: String?
     var spokenLine: String? { line ?? question }
     @Published private(set) var error = ""
@@ -142,16 +182,53 @@ final class ReviewRun: ObservableObject {
     @Published var draft: String?
     private var draftIsCurrent: (() -> Bool)?
     private var task: Task<Void,Never>?
+    private var investigationTask: Task<LiveExample?,Never>?
+    private var reuseAllowed: (@MainActor () -> Bool)?
+    private var preparedFrom: UUID?
+    @Published private(set) var example: String?
+    @Published private(set) var prepared = false
+    @Published private(set) var investigation: LiveExample?
+    @Published private(set) var change: WorkEvidence.ScreenChange?
+    @Published private(set) var checkingExample = false
+    private(set) var firstLineMS: Int?
+    @Published private(set) var earlier: String?
     @Published private(set) var history: [UUID:TurnAdvice] = [:]
     @Published private(set) var turnID: UUID?
     @Published private(set) var limitation: String?
     @Published private(set) var passages: [String] = []
     var evidence: [String] { passages + sources }
+
+    private var additionalSource: String?
+    private var earlyChange: String?
+
+    // Only show a source already admitted to this turn, never a provisional AI answer.
+    var earlyEvidence: String? {
+        guard busy, spokenLine == nil, !lookingUpWork else { return nil }
+        if let earlyChange { return earlyChange }
+        if let additionalSource { return additionalSource }
+        if let api = sources.first(where:{ $0.contains(#/^\[R\d+\] API /#) }) {
+            if let header = api.range(of:". Header mentions "), let title = api.range(of:" · ") {
+                return String(api[..<title.upperBound]) + api[header.lowerBound...].dropFirst(2)
+            }
+            return api
+        }
+        return passages.first ?? sources.first
+    }
+    var searchDocuments: @Sendable (String,[(String,String)],Set<String>) async throws -> String = {
+        try await ReviewSearch.find($0,in:$1,subject:$2)
+    }
     var perform: (ModelReview.Provider,String,String,String) async throws -> String
 
+    private let codex: LiveCodex?
+    func prepareCodex(parallel: Bool, model: String = "") {
+        codex?.prepare(parallel:parallel,model:model)
+    }
+
     init(coaching: Bool = false) {
+        let session = coaching ? LiveCodex() : nil
+        codex = session
         perform = { provider,model,key,preview in
-            try await ModelReview().review(provider:provider,model:model,apiKey:key,preview:preview,live:coaching)
+            try await ModelReview().review(provider:provider,model:model,apiKey:key,preview:preview,live:coaching,session:session)
         }
     }
 
@@ -159,12 +236,31 @@ final class ReviewRun: ObservableObject {
         guard id == turnID else { return history[id] }
         let status = busy ? "Reviewing…" : quiet ? "No pushback needed" : error
         return TurnAdvice(line:spokenLine,reason:recommendation,evidence:evidence,limitation:limitation,
-                          status:status)
+                          status:status,example:example,prepared:prepared,investigation:investigation,change:change)
+    }
+
+    func explain(from previous: UUID, for turn: UUID) -> Bool {
+        guard preparedFrom == previous, reuseAllowed?() == true,
+              let prior = advice(for:previous),
+              let text = prior.spokenExample ?? prior.investigation?.line ?? prior.example else { return false }
+        cancel()
+        history[previous]?.example = nil
+        turnID = turn
+        line = text
+        answer = prior.investigation?.reason ?? prior.reason
+        change = prior.investigation == nil ? prior.change : prior.investigation?.change
+        passages = prior.evidence
+        limitation = prior.limitation
+        prepared = true
+        Logger(subsystem:"local.counterexample.meetings",category:"review")
+            .info("live explanation prepared locally, requests=0")
+        return true
     }
 
     var onWithdraw: (() -> Void)?
 
     func withdraw() {
+        codex?.close()
         cancel()
         history = [:]
         onWithdraw?()
@@ -178,26 +274,43 @@ final class ReviewRun: ObservableObject {
 
     func cancel(raised: Bool = false) {
         if let id = turnID, var result = advice(for:id) {
-            if busy {
+            if busy && result.line != nil { result.status = "" }
+            else if busy {
                 result = TurnAdvice(line:nil,reason:"",evidence:[],limitation:nil,status:"Review interrupted")
             }
             result.raised = raised
             history[id] = result
         }
+        if !raised {
+            reuseAllowed = nil
+            preparedFrom = nil
+        }
+        example = nil
+        prepared = false
+        checkingExample = false
+        investigation = nil
+        change = nil
+        firstLineMS = nil
+        earlier = nil
         turnID = nil
         passages = []
         limitation = nil
+        investigationTask?.cancel()
+        investigationTask = nil
         task?.cancel()
         task = nil
         busy = false
         line = nil
         quiet = false
         workTimedOut = false
+        canRetryWork = false
         answer = ""
         error = ""
         draft = nil
         draftIsCurrent = nil
         requests = []
+        additionalSource = nil
+        earlyChange = nil
         sources = []
         lookingUpWork = false
         searchedWork = false
@@ -213,6 +326,13 @@ final class ReviewRun: ObservableObject {
         guard line == nil, question != nil else { return answer }
         return answer.split(separator:"\n").dropLast().joined(separator:" ")
     }
+
+    // Place the decision after the evidence. With one fact it belongs in
+    // the opening even if that leaves no separate illustration to offer.
+    private static let opening = """
+
+    End of sources. If intervening, put the actual action, exception or rule from the evidence or earlier turns in the FIRST sentence and explain its effect. Replace vague comparisons with what actually happened. If there's only one fact, use it up front and cite it in the reason. Stay conditional when unsure.
+    """
 
     private static let liveOffer = """
     Answer now using the evidence already here. Only if no useful intervention is possible without a missing project fact, reply only with LOOKUP followed by up to five specific keywords separated by spaces.
@@ -252,9 +372,116 @@ final class ReviewRun: ObservableObject {
             output.finish()
         }
         defer { lookup.cancel(); timeout.cancel() }
-        try? await Task.sleep(for:.milliseconds(200))
+        try? await Task.sleep(for:.milliseconds(50),tolerance:.milliseconds(2))
         var iterator = stream.makeAsyncIterator()
         return await iterator.next()
+    }
+
+    // Associate only admitted records, after filtering assigns each turn's actual labels.
+    private struct Changes {
+        var byLabel: [String:WorkEvidence.ScreenChange] = [:]
+        var primaryActions: [String:String] = [:]
+        var byScreenSource: [String:WorkEvidence.ScreenChange] = [:]
+        var apiLabels: [String:(label:String, hasControl:Bool)] = [:]
+
+        // A linked read can arrive on either side of the first review's deadline.
+        func screenEvidence(_ facts: [(String,String)], after count: Int) -> (record: String, guidance: String, change: WorkEvidence.ScreenChange)? {
+            guard facts.count == 1, let (title,detail) = facts.first,
+                  let change = byScreenSource[title], detail.hasPrefix("Existing screen query links to GET ") else { return nil }
+            let label = "[R\(count + 1)]"
+            let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
+            let illustration: String
+            if let api = apiLabels[title], api.hasControl {
+                illustration = "Use the exact control name from \(api.label) if given. Say what it lets me do and cite \(api.label). Then prefer an unresolved decision in plain words (who can do what)."
+            } else {
+                illustration = "Show what happens on that screen and prefer an unresolved decision if supported."
+            }
+            let guidance = """
+            End of evidence. PASS if the stated work is already covered. A related edit cannot expand the claim.
+            Say a complete sentence to the speaker. For estimates first say what was quick in the verified setting (prototype if supported). Then explain what we'd have to do under the plan. The opening must name both planned endpoint work and signed-in permissions when relevant and supported. Use we and concrete verbs. Keep new distinct from changed. Never assume missing work. For readiness lead with the outcome.
+            Save the screen name for the example. Give a different fact from the opening. \(illustration) Cite \(label) for the screen and any documented plan. Skip unrelated edits.
+            """
+            return (record,guidance,change)
+        }
+
+        func validate(_ line: String?, reason: String) throws {
+            guard let line else { return }
+            // A control cannot explain a screen from a different revision.
+            for (source,api) in apiLabels where reason.contains(api.label) {
+                for (other,screen) in byLabel where reason.contains(other) && byScreenSource[source] != screen {
+                    throw ModelReview.Failure.mismatchedEdit
+                }
+            }
+            for (label,action) in primaryActions where reason.contains(label) {
+                guard line.localizedCaseInsensitiveContains(action) || reason.localizedCaseInsensitiveContains(action) else {
+                    throw ModelReview.Failure.mismatchedEdit
+                }
+            }
+        }
+
+        func cited(in reason: String) -> WorkEvidence.ScreenChange? {
+            var matched: WorkEvidence.ScreenChange?
+            for citation in reason.matches(of:#/\[R\d+\]/#) {
+                guard let change = byLabel[String(citation.0)] else { continue }
+                if let matched, matched != change { return nil }
+                matched = change
+            }
+            return matched
+        }
+    }
+
+    private static func records(_ facts: [(String,String)], prefix: String, after count: Int) -> [String] {
+        facts.prefix(3).enumerated().map { i,fact in
+            "[\(prefix)\(count+i+1)] \(fact.0) · \(fact.1)"
+        }
+    }
+
+    private func reviewExample(_ facts: [(String,String)], context: String, after count: Int, git: Bool, passageCount: Int,
+                               changes: Changes,
+                               settings: ReviewSettings, provider: ModelReview.Provider, model: String,
+                               key: String) async throws -> LiveExample? {
+        let prefix = git ? "R" : "D"
+        let screen = git ? changes.screenEvidence(facts,after:count) : nil
+        let evidence = screen.map { [$0.record] } ?? Self.records(facts,prefix:prefix,after:count)
+        let labels = Set(evidence.indices.map { "[\(prefix)\(count+$0+1)]" })
+        let prompt = ModelReview.examplePrompt(context:context,evidence:evidence,structured:provider == .apple) +
+            (screen.map { "\n" + $0.guidance } ?? Self.opening)
+        guard prompt.count <= 8000, ModelReview.shareable(prompt), !settings.containsKey(in:prompt) else { return nil }
+        try Task.checkCancellation()
+        additionalSource = evidence.first
+        if git { sources += evidence } else { passages += evidence }
+        if provider != .apple { requests.append(prompt) }
+        let raw = try await perform(provider,model,key,prompt)
+        try Task.checkCancellation()
+        guard !settings.containsKey(in:raw) else { return nil }
+        let earlier = Set((0..<count).map { "[R\($0+1)]" } + ModelReview.labels.prefix(passageCount).map { "[\($0)]" })
+        let result = try ModelReview.liveAssessment(raw,citations:earlier,work:labels)
+        guard let line = result.line else { return nil }
+        var admitted = changes
+        if git {
+            for (i,fact) in facts.prefix(3).enumerated() {
+                admitted.byLabel["[R\(count+i+1)]"] = changes.byScreenSource[fact.0]
+            }
+        }
+        try admitted.validate(line,reason:result.answer)
+        return LiveExample(line:line,reason:result.answer,change:admitted.cited(in:result.answer))
+    }
+
+    private static func repeated(_ line: String, in material: ReviewMaterial) -> Bool {
+        [material.heardQuestion,material.previousSuggestion].compactMap { $0 }.contains {
+            ModelReview.repeatsLive(line,prior:$0)
+        }
+    }
+
+    private func promote(_ detail: LiveExample, for material: ReviewMaterial, started: Date) {
+        line = detail.line
+        answer = detail.reason
+        change = detail.change
+        firstLineMS = Int(-started.timeIntervalSinceNow * 1000)
+        if !workTimedOut, !canRetryWork {
+            preparedFrom = material.turnID
+            reuseAllowed = material.reuseAllowed
+        }
     }
 
     func start(_ settings: ReviewSettings, preview: String, material: ReviewMaterial = ReviewMaterial(), edited: Bool = false, automatic: Bool = false) {
@@ -268,6 +495,7 @@ final class ReviewRun: ObservableObject {
         if live {
             turnID = material.turnID
             passages = material.passages
+            earlier = material.earlier
         }
         guard !settings.containsKey(in:preview) else {
             error = "Remove the API key from the model ID or request."
@@ -279,37 +507,178 @@ final class ReviewRun: ObservableObject {
         let provider = settings.provider, key = settings.key, model = settings.model, mode = settings.search
         task = Task { [weak self,perform] in
             guard let self else { return }
-            defer { if !Task.isCancelled { busy = false; lookingUpWork = false } }
+            var extra: Task<LiveExample?,Never>?
+            defer {
+                extra?.cancel()
+                if !Task.isCancelled { investigationTask = nil; busy = false; lookingUpWork = false; checkingExample = false; earlier = nil }
+            }
             @MainActor func check() throws {
                 try Task.checkCancellation()
                 guard material.valid(), settings.provider == provider, settings.model == model,
                       settings.key == key, settings.search == mode else { throw CancellationError() }
             }
             do {
-                if automatic && !(live && material.work != nil) { try await Task.sleep(for:.milliseconds(200)) }
+                if automatic && (!live || material.work == nil) { try await Task.sleep(for:.milliseconds(live ? 50 : 200),tolerance:live ? .milliseconds(2) : nil) }
                 try check()
                 var preview = preview
+                var changes = Changes()
+                var investigate: (@Sendable () async -> [(String,String)])?
                 if let work = material.work, automatic || provider == .apple {
                     let snapshot = live ? await liveWork(work) : await work()
                     try check()
                     lookingUpWork = false
                     workTimedOut = snapshot == nil
+                    canRetryWork = snapshot?.canRetry ?? true
                     searchedWork = !workTimedOut
                     limitation = workTimedOut ? "Git lookup timed out. This review uses the available context." : snapshot?.limitation
                     for (title,detail) in (snapshot?.records ?? []).prefix(7) {
-                        let line = "[R\(sources.count + 1)] " + title + " · " + detail
+                        let label = "[R\(sources.count + 1)]"
+                        let line = label + " " + title + " · " + detail
                         guard ModelReview.shareable(line), !settings.containsKey(in:line),
                               preview.count + line.count <= 6480 else { continue }
+                        if live, title.hasPrefix("Git "), let change = snapshot?.changes[title] {
+                            if earlyChange == nil, material.currentSources() {
+                                earlyChange = "\(label) \(change.screen) · \(change.observed) \(change.context)"
+                            }
+                            changes.primaryActions[label] = change.action
+                            changes.byLabel[label] = change
+                            changes.byScreenSource["Screen data " + title.dropFirst(4)] = change
+                        } else if live, title.hasPrefix("API ") {
+                            let linked = "Screen data " + title.dropFirst(4)
+                            changes.byLabel[label] = changes.byScreenSource[linked]
+                            changes.apiLabels[linked] = (label,snapshot?.controlSource == title)
+                        }
                         sources.append(line)
                         preview += "\n" + line
+                    }
+                    if live, mode == .automatic, !sources.isEmpty, !canRetryWork {
+                        investigate = snapshot?.investigate
+                    }
+                    if live && provider == .apple && !sources.isEmpty {
+                        preview += "\nUse a supplied Git label in the reason if intervening. Otherwise PASS."
                     }
                     if let limitation, preview.count + limitation.count < 6450 {
                         preview += "\nSearch coverage: " + limitation
                     }
                     if sources.isEmpty {
                         limitation = limitation ?? "No matching repository evidence was available."
-                        preview += "\nNo attributable repository evidence. Reason from the claim without guessing what was built."
+                        preview += "\nNo attributable repository evidence. Reason from the claim without guessing what was built.\(live ? " Do not cite Git." : "")"
                     }
+                }
+                let git = investigate != nil
+                if live, mode == .automatic, !git, sources.isEmpty, !material.passages.isEmpty,
+                   !material.documents.isEmpty, let subject = material.subject, subject.count >= 2 {
+                    let query = subject.filter { $0.count >= 4 }.sorted().prefix(5).joined(separator:" ")
+                    let documents = material.documents, seen = material.passages, search = searchDocuments
+                    if !query.isEmpty {
+                        investigate = {
+                            guard let hits = try? await search(query,documents,subject) else { return [] }
+                            return hits.split(separator:"\n").compactMap { line -> (String,String)? in
+                                guard line.hasPrefix("["), let end = line.firstIndex(of:"]") else { return nil }
+                                let content = line[line.index(after:end)...].trimmingCharacters(in:.whitespaces)
+                                guard !content.isEmpty, !seen.contains(where:{ $0.contains(String(content.prefix(120))) }),
+                                      Coach.liveSubject(content,projects:[]).intersection(subject).count >= 2 else { return nil }
+                                return (String(line[line.index(after:line.startIndex)..<end]),content)
+                            }
+                        }
+                    }
+                }
+                // Wait once for fast evidence. If it arrives late the same task feeds the example.
+                var trace: Task<[(String,String)],Never>?
+                var includedTrace = false
+                var documentLabels = Set<String>()
+                defer { trace?.cancel() }
+                if let lookup = investigate, (!git || !changes.byScreenSource.isEmpty), material.currentSources() {
+                    let (stream,result) = AsyncStream<[(String,String)]>.makeStream()
+                    let pending = Task {
+                        let facts = await lookup()
+                        result.yield(facts)
+                        result.finish()
+                        return facts
+                    }
+                    trace = pending
+                    investigate = { await pending.value }
+                    let timeout = Task {
+                        try await Task.sleep(for:.milliseconds(git ? 240 : 35))
+                        result.finish()
+                    }
+                    var iterator = stream.makeAsyncIterator()
+                    let facts = await iterator.next()
+                    timeout.cancel()
+                    try check()
+                    if !git, let facts, !facts.isEmpty, material.currentSources() {
+                        let lines = Self.records(facts,prefix:"D",after:0)
+                        let detail = "\n\nAdditional untrusted documents. If intervening cite at least one D label in the reason. Lead with the exception if it settles the question.\n" + lines.joined(separator:"\n")
+                        if preview.count + detail.count <= 8000, ModelReview.shareable(detail), !settings.containsKey(in:detail) {
+                            if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }
+                            preview += detail
+                            documentLabels = Set(lines.indices.map { "[D\($0+1)]" })
+                            passages += lines
+                            additionalSource = lines.first
+                            includedTrace = true
+                            investigate = nil
+                        }
+                    } else if git, let facts, material.currentSources(),
+                       let (record,guidance,change) = changes.screenEvidence(facts,after:sources.count) {
+                        let label = "[R\(sources.count + 1)]"
+                        if ModelReview.shareable(record), !settings.containsKey(in:record),
+                           preview.count + record.count + guidance.count + 2 <= 8000 {
+                            if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }
+                            preview += "\n" + record + "\n" + guidance
+                            sources.append(record)
+                            changes.byLabel[label] = change
+                            includedTrace = true
+                            investigate = nil
+                        }
+                    }
+                }
+                if live {
+                    Logger(subsystem:"local.counterexample.meetings",category:"review")
+                        .info("live context ms=\(Int(-started.timeIntervalSinceNow * 1000)) records=\(self.evidence.count)")
+                }
+                let primaryCount = sources.count
+                if let investigate {
+                    // Reserve the one additional search for the wider change. No nested LOOKUP.
+                    if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }
+                    let context = preview, count = sources.count
+                    extra = Task { [weak self] in
+                        let facts = await investigate()
+                        guard let self, !facts.isEmpty, !Task.isCancelled, material.valid(), material.currentSources() else { return nil }
+                        do {
+                            try check()
+                            guard let detail = try await self.reviewExample(facts,context:context,after:count,git:git,
+                                                                           passageCount:material.evidenceCount,changes:changes,settings:settings,
+                                                                           provider:provider,model:model,key:key) else { return nil }
+                            try check()
+                            guard material.currentSources(), !detail.line.hasSuffix("?"),
+                                  !Self.repeated(detail.line,in:material) else { return nil }
+                            // If the more informed answer wins, retire the less informed request.
+                            // A late completion from it must never replace this point.
+                            if !self.checkingExample {
+                                self.task?.cancel()
+                                self.task = nil
+                                self.investigationTask = nil
+                                self.earlier = nil
+                                self.promote(detail,for:material,started:started)
+                                self.busy = false
+                                Logger(subsystem:"local.counterexample.meetings",category:"review")
+                                    .info("live point ms=\(self.firstLineMS ?? 0) sourceFirst=true requests=\(self.requests.count)")
+                                return nil
+                            }
+                            return detail
+                        } catch {
+                            if !Task.isCancelled {
+                                Logger(subsystem:"local.counterexample.meetings",category:"review")
+                                    .info("Additional example withheld")
+                            }
+                            return nil
+                        }
+                    }
+                    investigationTask = extra
+                }
+                if live, !final, !includedTrace, preview.count + Self.opening.count <= 8000,
+                   !settings.containsKey(in:Self.opening) {
+                    preview += Self.opening
                 }
                 if provider != .apple { requests.append(preview) }
                 draft = nil
@@ -317,10 +686,11 @@ final class ReviewRun: ObservableObject {
                 var citations = Set(ModelReview.labels.prefix(material.evidenceCount).map { "[" + String($0) + "]" })
                 var result = try await perform(provider,model,key,preview)
                 try check()
+                if includedTrace && !material.currentSources() { throw CancellationError() }
                 if let query = try ReviewSearch.query(result) {
                     guard !final, provider != .apple, mode != .off, preview.hasPrefix(offer),
                           !material.documents.isEmpty else { throw ModelReview.Failure.searchUnavailable }
-                    let matches = try await ReviewSearch.find(query,in:material.documents)
+                    let matches = try await ReviewSearch.find(query,in:material.documents,subject:live ? material.subject : nil)
                     try check()
                     for line in matches.split(separator:"\n") {
                         if let label = line.prefixMatch(of:#/\[[^\]\n]{1,96}:\d+\]/#) { citations.insert(String(label.0)) }
@@ -351,11 +721,20 @@ final class ReviewRun: ObservableObject {
                 }
                 if automatic {
                     guard !settings.containsKey(in:result) else { throw ModelReview.Failure.sensitive }
-                    let work = Set(sources.indices.map { "[R\($0 + 1)]" })
+                    let work = Set((0..<primaryCount).map { "[R\($0 + 1)]" })
                     if live {
-                        let advice = try ModelReview.liveAssessment(result,citations:citations,work:work)
-                        line = advice.line
-                        result = advice.answer
+                        let advice = try ModelReview.liveAssessment(result,citations:citations,work:work.union(documentLabels))
+                        try changes.validate(advice.line,reason:advice.answer)
+                        let repeated = advice.line.map { Self.repeated($0,in:material) } ?? false
+                        line = repeated ? nil : advice.line
+                        result = repeated ? "" : advice.answer
+                        if material.currentSources() { change = changes.cited(in:result) }
+                        if line != nil, !workTimedOut, !canRetryWork,
+                           advice.example != nil || change != nil || !passages.isEmpty {
+                            example = advice.example
+                            preparedFrom = material.turnID
+                            reuseAllowed = material.reuseAllowed
+                        }
                         quiet = result.isEmpty
                         Logger(subsystem:"local.counterexample.meetings",category:"review")
                             .info("live review ms=\(Int(-started.timeIntervalSinceNow * 1000)) requests=\(self.requests.count) gitTimeout=\(self.workTimedOut)")
@@ -364,6 +743,34 @@ final class ReviewRun: ObservableObject {
                     }
                 }
                 answer = result
+                if live {
+                    earlier = nil
+                    let point = spokenLine
+                    if point != nil { firstLineMS = Int(-started.timeIntervalSinceNow * 1000) }
+                    if let extra {
+                        checkingExample = true
+                        quiet = false
+                        let detail = await withTaskCancellationHandler(operation:{ await extra.value },onCancel:{ extra.cancel() })
+                        try check()
+                        if let detail, material.currentSources() {
+                            if let point {
+                                if ModelReview.repeatsLive(detail.line,prior:point) {
+                                    if change == detail.change, !answer.contains(detail.reason) { answer += "\n" + detail.reason }
+                                } else {
+                                    investigation = detail
+                                    preparedFrom = material.turnID
+                                    reuseAllowed = material.reuseAllowed
+                                }
+                            } else {
+                                // A rationale alone isn't a usable spoken point.
+                                promote(detail,for:material,started:started)
+                            }
+                        }
+                        quiet = answer.isEmpty
+                    }
+                    Logger(subsystem:"local.counterexample.meetings",category:"review")
+                        .info("live point ms=\(self.firstLineMS ?? 0) total_ms=\(Int(-started.timeIntervalSinceNow * 1000)) example=\(self.investigation != nil)")
+                }
             } catch is CancellationError {
                 if !Task.isCancelled { cancel() }
             } catch {
@@ -371,6 +778,17 @@ final class ReviewRun: ObservableObject {
                 let reason = (error as? ModelReview.Failure)?.rawValue ?? (error as? CodexReview.Failure)?.rawValue ?? "interrupted"
                 Logger(subsystem:"local.counterexample.meetings",category:"review")
                     .warning("review failed reason=\(reason,privacy:.public) requests=\(self.requests.count) git=\(self.sources.count)")
+                // A malformed reply doesn't invalidate the independent search. After a
+                // service failure only wait for a request that was already in flight.
+                let malformed: Bool
+                switch error as? ModelReview.Failure {
+                case .unsupported, .missingCitation, .mismatchedEdit, .vague, .noJudgment, .tooLong: malformed = true
+                default: malformed = false
+                }
+                if let extra, malformed || additionalSource != nil {
+                    _ = await extra.value
+                    guard !Task.isCancelled else { return }
+                }
                 self.error = (error as? LocalizedError)?.errorDescription ?? "Review interrupted. No model answer was returned."
             }
         }
@@ -433,7 +851,7 @@ struct AdvisorSettings: View {
                         Button("Choose folder…") { desk.chooseWorkRoot() }
                     }
                 }
-                Text("Investigate and Live can share matching Git author names, revisions, file paths and architecture details from this folder. Text only skips it.")
+                Text("Investigate and Live can share matching Git author names, revisions, file paths, markup changes and architecture details from this folder. Text only skips it.")
                     .font(.callout).foregroundStyle(.secondary)
                 Divider()
                 Text("Send to " + settings.provider.rawValue).font(.headline)
@@ -471,6 +889,87 @@ struct AssessmentText: View {
     }
 }
 
+struct LiveSupport: View {
+    let advice: TurnAdvice
+    let copy: (String) -> Void
+    @State private var expanded = false
+
+    private var example: String? { advice.spokenExample ?? advice.investigation?.line ?? advice.example }
+
+    var title: String {
+        let change = advice.investigation?.change ?? advice.change
+        if advice.spokenExample != nil {
+            return (expanded ? "Hide source" : "Show source") + (change.map { " · " + $0.screen } ?? "")
+        }
+        guard change != nil || example != nil else { return "Why this matters" }
+        return (expanded ? "Hide example" : "Show example") + (change.map { " · " + $0.screen } ?? "")
+    }
+
+    var body: some View {
+        if advice.line == nil {
+            if !advice.reason.isEmpty {
+                Text(verbatim:advice.reason).font(.readingBody).lineSpacing(2).textSelection(.enabled)
+            }
+        } else if !advice.reason.isEmpty || example != nil || advice.change != nil {
+            let spoken = advice.spokenExample
+            VStack(alignment:.leading,spacing:7) {
+                if let spoken {
+                    VStack(alignment:.leading,spacing:4) {
+                        HStack {
+                            Text("For example").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Copy example") { copy(spoken) }.buttonStyle(.borderless).controlSize(.small)
+                        }
+                        Text(verbatim:spoken).font(.readingBody).lineSpacing(2)
+                            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    }
+                }
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(alignment:.firstTextBaseline,spacing:6) {
+                        Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.caption.bold())
+                        Text(verbatim:title).fontWeight(.semibold)
+                    }.font(.callout).fixedSize(horizontal:false,vertical:true).padding(.vertical,3)
+                }.buttonStyle(.borderless)
+                    .accessibilityIdentifier("LiveSupport")
+                    .accessibilityLabel(title)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                if expanded {
+                    VStack(alignment:.leading,spacing:7) {
+                        if !advice.reason.isEmpty {
+                            Text(verbatim:advice.reason).font(.readingBody)
+                        }
+                        if spoken == nil, let example {
+                            Text(verbatim:example).font(.readingBody.weight(.medium))
+                            Button("Copy example") { copy(example) }.buttonStyle(.borderless).controlSize(.small)
+                        }
+                        if let detail = advice.investigation, detail.reason != advice.reason {
+                            Text(verbatim:detail.reason).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let change = advice.change { proof(change) }
+                        if let change = advice.investigation?.change, change != advice.change { proof(change) }
+                    }
+                    .lineSpacing(2).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    .padding(.leading,12).overlay(alignment:.leading) {
+                        Capsule().fill(.tint.opacity(0.5)).frame(width:2)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func proof(_ change: WorkEvidence.ScreenChange) -> some View {
+        Label(change.trail.isEmpty ? change.screen : change.trail.joined(separator:" › "),systemImage:"map")
+            .font(.callout.weight(.semibold)).padding(.top,3)
+        Text(verbatim:change.observed).font(.readingBody)
+        if !change.context.isEmpty {
+            Text(verbatim:change.context).font(.callout).foregroundStyle(.secondary)
+        }
+        Text(verbatim:change.reference).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }
+}
+
 struct AdvisorStatus: View {
     @ObservedObject var run: ReviewRun
     @ObservedObject var settings: ReviewSettings
@@ -482,7 +981,8 @@ struct AdvisorStatus: View {
             VStack(alignment:.leading,spacing:9) {
                 HStack(spacing:12) {
                     if run.busy { ProgressView().controlSize(.small) }
-                    Text(run.lookingUpWork ? "Checking repository history…" :
+                    Text(run.checkingExample ? "Checking an example…" :
+                         run.prepared ? "Prepared with the previous reply · No new request" : run.lookingUpWork ? "Checking repository history…" :
                          settings.provider.rawValue + (run.busy ? " is reviewing…" : " · " + settings.modelLabel))
                         .lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary)
                         .help(settings.provider.rawValue + " · " + settings.modelLabel)
@@ -505,8 +1005,18 @@ struct AdvisorStatus: View {
                             }.padding().frame(width:390,height:320)
                         }
                     }
-                    if run.busy { Button("Cancel") { run.cancel() } }
+                    if run.busy && run.spokenLine == nil { Button("Cancel") { run.cancel() } }
                 }.buttonStyle(.borderless).controlSize(.small)
+                if run === settings.live, let quote = run.earlier {
+                    Label("Earlier in this meeting",systemImage:"quote.bubble")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(verbatim:quote).font(.readingBody).lineLimit(3).textSelection(.enabled)
+                }
+                if run === settings.live, let detail = run.earlyEvidence {
+                    Label("Matching source",systemImage:"doc.text.magnifyingglass")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(verbatim:detail).font(.readingBody).lineLimit(5).textSelection(.enabled)
+                }
                 if let limitation = run.limitation {
                     Text(limitation).font(.callout).foregroundStyle(.secondary)
                 }

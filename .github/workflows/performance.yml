@@ -1,0 +1,50 @@
+name: Performance
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  scale:
+    name: Performance at scale
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load the trusted checker
+        run: |
+          set -euo pipefail
+          trusted="$BASE_SHA"
+          # Only the initial PR targets the pre-checker revision. Pin its separately reviewed bootstrap.
+          if [[ "$BASE_SHA" == "48a51a9dd26c4c20a1c59af49237223caf2d8f82" ]]; then
+            trusted="2bf5881de3be05476fe895743610f034a65c72a6"
+          fi
+          for tool in scale.py swift_scope.py; do
+            git show "$trusted:.ci/performance/$tool" > "$RUNNER_TEMP/$tool"
+          done
+      - name: Measure the candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          TRUSTED_CHECKER="$RUNNER_TEMP/scale.py"
+          REPORT="$RUNNER_TEMP/performance.json"
+          test ! -e "$REPORT"
+          python3 -I "$TRUSTED_CHECKER" ci --base "$BASE_SHA" --out "$REPORT"
+          if [[ ! -f "$REPORT" ]]; then
+            python3 -I "$RUNNER_TEMP/swift_scope.py" ci --base "$BASE_SHA" --out "$REPORT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: performance
+          path: ${{ runner.temp }}/performance.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Test scope and failure handling
+        run: python3 -I .ci/performance/test_swift_scope.py

@@ -23,7 +23,7 @@ public enum ReviewSearch {
         return words.joined(separator:" ")
     }
 
-    public static func find(_ query: String, in documents: [(String,String)]) async throws -> String {
+    public static func find(_ query: String, in documents: [(String,String)], subject: Set<String>? = nil) async throws -> String {
         let words = Set(query.lowercased().split(separator:" ").map(String.init))
         let sensitive = #/(?i)sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|authorization|-----|[\w.+-]+@[\w.-]+|[a-z0-9+/=_-]{28,}/#
         var hits: [(score:Int,line:String)] = []
@@ -37,7 +37,12 @@ public enum ReviewSearch {
             for (i,line) in text.components(separatedBy:"\n").enumerated() {
                 let excerpt = String(line.prefix(280))
                 let lower = excerpt.lowercased()
-                let score = words.filter { lower.contains($0) }.count
+                let score: Int
+                if let subject {
+                    guard words.contains(where:lower.contains), Coach.supports(excerpt,subject:subject) else { continue }
+                    let tokens = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+                    score = words.intersection(tokens).count
+                } else { score = words.filter { lower.contains($0) }.count }
                 guard score > 0, !line.contains(sensitive) else { continue }
                 let hit = "[\(label):\(i+1)] \(excerpt)"
                 let slot = hits.firstIndex { $0.score < score } ?? hits.count

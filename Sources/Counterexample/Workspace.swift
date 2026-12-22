@@ -48,6 +48,20 @@ struct Workspace: View {
         VStack(spacing:0) {
             header
             Divider()
+            if let cue = desk.meetingCues.first, desk.surface != .live || !desk.idle {
+                HStack(spacing:10) {
+                    Label(cue.phase.rawValue,systemImage:"calendar.badge.clock")
+                        .foregroundStyle(ink).fixedSize()
+                    Text(cue.event.title).lineLimit(1).help(cue.event.title)
+                    Spacer(minLength:0)
+                    if desk.meetingCues.count > 1 {
+                        Button("\(desk.meetingCues.count - 1) more") { showingAgenda = true }
+                            .buttonStyle(.borderless).fixedSize()
+                    }
+                    MeetingAction(desk:desk,event:cue.event)
+                }.font(.callout.weight(.medium)).padding(.horizontal,18).frame(height:40)
+                Divider()
+            }
             if let call = desk.callPrompt, audio.status == nil {
                 HStack(spacing:10) {
                     Image(systemName:"phone.fill").foregroundStyle(ink)
@@ -88,13 +102,17 @@ struct Workspace: View {
             Button("End current session and switch",role:.destructive) { desk.openDetectedCall() }
             Button("Keep current session",role:.cancel) { desk.dismissPrompt() }
         } message: {
-            Text("Saved meetings stay in Memory. Unsaved text and drafts will be cleared. You can choose whether to listen next.")
+            Text(desk.waitingToSave ? "Save this meeting from Memory before quitting. Your draft will be cleared." : "Saved meetings stay in Memory. Unsaved text and drafts will be cleared. You can choose whether to listen next.")
         }
         .confirmationDialog("End this meeting?",isPresented:$confirmReset,titleVisibility:.visible) {
             Button("End meeting",role:.destructive) { desk.reset() }
             Button("Cancel",role:.cancel) {}
         } message: {
-            Text(desk.retaining && desk.historyError.isEmpty ? "Listening will stop. Saved meetings stay in Memory until you delete them." : "Listening will stop. Unsaved text and questions will be cleared.")
+            if desk.waitingToSave {
+                Text("Listening will stop. Save this meeting from Memory before quitting. Your draft will be cleared.")
+            } else {
+                Text(desk.currentSaved ? "Listening will stop. Saved meetings stay in Memory until you delete them." : "Listening will stop. Unsaved text and questions will be cleared.")
+            }
         }
         .animation(reduceMotion ? nil : .easeOut(duration:0.18),value:desk.expanded)
         .fixedSize(horizontal:false,vertical:true)
@@ -181,7 +199,7 @@ struct Workspace: View {
                     Upcoming(desk:desk)
                 }
                 if !desk.feedback.isEmpty { Text(desk.feedback).font(.callout).foregroundStyle(.secondary) }
-                if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
+                MemoryAccessRow(desk:desk)
                 if let problem = audio.problem { Text(problem).foregroundStyle(.red) }
             }.padding(24).frame(maxWidth:.infinity,alignment:.leading)
             Divider()
@@ -199,7 +217,8 @@ struct Workspace: View {
         } else {
             // Only the reading area scrolls. Keep the panes and meeting controls within reach.
             let available = min(NSScreen.main?.visibleFrame.height ?? 800,800)
-            let reserved: CGFloat = (desk.expanded ? 494 : 282) + (desk.callPrompt == nil ? 0 : 70)
+            let reserved: CGFloat = (desk.expanded ? 494 : 282) + (desk.callPrompt == nil ? 0 : 70) +
+                (desk.meetingCues.isEmpty ? 0 : 41)
             if desk.manual && !desk.example && !desk.replaying && !desk.ended {
                 VStack(spacing:0) {
                     MeetingBar(desk:desk,ink:ink)
@@ -287,9 +306,10 @@ private struct MeetingBar: View {
             }
             if !desk.choices.isEmpty {
                 Menu("Choose meeting") {
-                    ForEach(desk.choices.indices,id:\.self) { i in
-                        let event = desk.choices[i]
-                        Button(event.title + " · " + event.start.formatted(date:.omitted,time:.shortened)) { desk.selectEvent(event) }
+                    ForEach(Array(desk.choices.enumerated()),id:\.offset) { _,event in
+                        Button(event.title + " · " + event.start.formatted(date:.omitted,time:.shortened)) {
+                            if desk.choices.contains(event) { desk.selectEvent(event) }
+                        }.disabled(desk.loadingAgenda)
                     }
                 }.fixedSize()
             }
@@ -298,15 +318,31 @@ private struct MeetingBar: View {
                     desk.contextNote + " · " + String(desk.sourceNames.count) + (desk.sourceNames.count == 1 ? " source" : " sources"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if !desk.historyError.isEmpty { Text(desk.historyError).font(.callout).foregroundStyle(.red) }
+            if desk.retaining || desk.pendingCount > 0 { MemoryAccessRow(desk:desk) }
             if desk.meeting.turns.isEmpty {
-                Toggle("Save in Memory on this Mac",isOn:$desk.retaining).font(.callout)
-            } else if !desk.retaining || desk.historyError.isEmpty {
+                Toggle(desk.waitingForMemory ? "Save when Memory unlocks" : "Save in Memory on this Mac",isOn:$desk.retaining).font(.callout)
+            } else if !desk.retaining || desk.currentSaved {
                 Label(desk.retaining ? "Saving to Memory" : "Memory off for this meeting",
                       systemImage:desk.retaining ? "lock" : "eye.slash").font(.callout).foregroundStyle(.secondary)
             }
             if !desk.feedback.isEmpty { Text(desk.feedback).font(.caption).foregroundStyle(.secondary) }
         }.padding(.horizontal,24).padding(.top,16)
+    }
+}
+
+private struct MeetingAction: View {
+    @ObservedObject var desk: Desk
+    let event: Appointment
+
+    var body: some View {
+        if let label = desk.joinLabel(event), let host = event.actionURL?.host {
+            Button(label) { desk.join(event) }
+                .buttonStyle(.borderless).font(.body.weight(.semibold)).fixedSize()
+                .disabled(desk.loadingAgenda)
+                .help("Open " + host)
+                .accessibilityLabel(label + " " + event.title)
+                .accessibilityHint("Opens " + host)
+        }
     }
 }
 
@@ -316,7 +352,7 @@ private struct Upcoming: View {
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
-                Text("Next 24 hours").font(.headline)
+                Text(desk.meetingCues.isEmpty ? "Next 24 hours" : "Meetings").font(.headline)
                 Spacer()
                 if desk.loadingAgenda { ProgressView().controlSize(.small) }
                 Button { desk.refreshAgenda() } label: { Image(systemName:"arrow.clockwise") }
@@ -330,19 +366,16 @@ private struct Upcoming: View {
             if !desk.agenda.isEmpty {
                 ScrollView {
                     VStack(spacing:6) {
-                        ForEach(desk.agenda.indices,id:\.self) { index in
-                            let event = desk.agenda[index]
+                        ForEach(Array(desk.agenda.enumerated()),id:\.offset) { _,event in
+                            let phase = desk.meetingCues.first(where:{ $0.event == event })?.phase
                             HStack {
                                 VStack(alignment:.leading,spacing:2) {
                                     Text(event.title).lineLimit(1).help(event.title)
-                                    Text((event.start <= Date() ? "Now" : Calendar.current.isDateInToday(event.start) ? "Today" : "Tomorrow") + " · " + event.start.formatted(date:.omitted,time:.shortened))
+                                    Text((phase?.rawValue ?? (Calendar.current.isDateInToday(event.start) ? "Today" : "Tomorrow")) + " · " + event.start.formatted(date:.omitted,time:.shortened))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if let host = event.joinURL?.host {
-                                    Button("Join") { desk.join(event) }.help("Open " + host)
-                                        .accessibilityHint("Opens " + host)
-                                }
+                                MeetingAction(desk:desk,event:event)
                             }.frame(height:38)
                         }
                     }
@@ -366,9 +399,9 @@ private struct Focus: View {
             }
             if desk.ended {
                 Text("Meeting ended").font(.readingTitle)
-                if !desk.historyError.isEmpty { Text(desk.historyError).foregroundStyle(.red) }
-                if !desk.meeting.turns.isEmpty {
-                    Text(desk.records.contains { $0.id == desk.current.id }
+                if desk.retaining || desk.pendingCount > 0 { MemoryAccessRow(desk:desk) }
+                if !desk.meeting.turns.isEmpty && !desk.waitingToSave {
+                    Text(desk.currentSaved
                          ? "Saved in Memory on this Mac." : "This conversation will clear when you choose Done.")
                         .foregroundStyle(.secondary)
                 }
@@ -382,7 +415,7 @@ private struct Focus: View {
                 if let line = run.spokenLine {
                     let ask = run.question != nil
                     VStack(alignment:.leading,spacing:6) {
-                        Label(ask ? "Ask this" : "Say this",systemImage:"bubble.left")
+                        Label(run.prepared ? "Say why" : ask ? "Ask this" : "Say this",systemImage:"bubble.left")
                             .font(.callout.weight(.semibold)).foregroundStyle(ink)
                         Text(verbatim:line).font(.questionTitle).lineSpacing(2)
                             .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
@@ -395,8 +428,12 @@ private struct Focus: View {
                         Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
                     }
                 }
-                Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
-                    .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                if let turn = run.turnID, let advice = run.advice(for:turn) {
+                    LiveSupport(advice:advice,copy:desk.copy).id(turn)
+                } else {
+                    Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
+                        .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                }
                 if run.spokenLine == nil {
                     Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
                 }

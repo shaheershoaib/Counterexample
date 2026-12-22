@@ -51,14 +51,15 @@ enum MeetingMonitor {
     static func localEvents(at now: Date, upcoming: Bool = false) -> [Appointment] {
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return [] }
         let store = EKEventStore()
-        let predicate = store.predicateForEvents(withStart: now.addingTimeInterval(-120),
+        let predicate = store.predicateForEvents(withStart: now - (upcoming ? Appointment.joinGrace : 120),
                                                  end: now.addingTimeInterval(upcoming ? 86400 : 120), calendars: nil)
         return store.events(matching: predicate).compactMap { event in
             guard !event.isAllDay, event.status != .canceled, event.availability != .free,
                   !(event.attendees ?? []).contains(where: { $0.isCurrentUser && $0.participantStatus == .declined }),
                   let title = event.title, Appointment.visibleTitle(title) else { return nil }
             return Appointment(title:title,start:event.startDate,end:event.endDate,notes:event.notes ?? "",
-                               joinURL:event.url,location:event.location ?? "")
+                               joinURL:event.url,location:event.location ?? "",calendarUID:event.calendarItemExternalIdentifier,
+                               modified:event.lastModifiedDate)
         }
     }
 }

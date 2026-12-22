@@ -1,6 +1,9 @@
 import AppKit
 import Engine
 import Foundation
+import OSLog
+
+private let agendaLog = Logger(subsystem:"local.counterexample.meetings",category:"calendar")
 
 extension Desk {
     static func localScope(_ name: String) -> String {
@@ -43,7 +46,7 @@ extension Desk {
             recallEnabled = scope != nil && !ended
             updateRecall()
             checkpoint()
-        } else if var record = records.first(where:{ $0.id == id }) {
+        } else if var record = editableRecord(id) {
             record.project = scope
             if write(record) { updateRecall() }
         }
@@ -107,10 +110,10 @@ extension Desk {
             if !paused {
                 let signal = await Task.detached(priority:.utility) { MeetingMonitor.activeClient() }.value
                 if !paused {
-                    let now = Date()
+                    let now = agendaNow()
                     observe(signal,now:now)
                     if now >= agendaRefresh { refreshAgenda(now) }
-                    if agenda.contains(where:{ $0.end <= now }) { agenda.removeAll { $0.end <= now } }
+                    advanceAgenda(at:now)
                 }
             }
             do { try await Task.sleep(for:.seconds(3)) } catch { return }
@@ -126,12 +129,19 @@ extension Desk {
         guard let source = callPrompt, !paused, audio.status == nil else { return }
         if client == nil {
             reset(switching:true)
-            client = source
-            checkCalendar()
+            attachCall(source,now:agendaNow())
         }
         surface = .live
         callPrompt = nil
         modal = .listen
+    }
+
+    private func attachCall(_ source: String, now: Date) {
+        client = source
+        callStart = now
+        detectedEvent = openedMeeting(at:now)
+        nextCallEvent = nil
+        checkCalendar()
     }
 
     func observe(_ signal: String?, now: Date) {
@@ -161,10 +171,8 @@ extension Desk {
             }
             if ended { reset(switching:true) }
             absentSince = nil
-            client = source
             callPrompt = source
-            callStart = now
-            checkCalendar()
+            attachCall(source,now:now)
         case .ended:
             if client != nil { finishCall() }
         case nil: break
@@ -172,6 +180,7 @@ extension Desk {
     }
 
     func finishCall() {
+        detectedEvent = nil
         models.liveEnabled = false
         callPrompt = nil
         audio.stop()
@@ -180,7 +189,11 @@ extension Desk {
             // Detach the call without closing a typed session that began inside it.
             client = nil
             absentSince = nil
-            cancelLookups()
+            choices = []
+            if appointment != nil {
+                appointment = nil
+                clearSources(keepManual:true)
+            } else { cancelLookups() }
             feedback = "Call ended. You can keep typing."
             return
         }
@@ -192,7 +205,7 @@ extension Desk {
         client = nil
         ended = true
         cancelLookups()
-        feedback = retaining && !current.turns.isEmpty && historyError.isEmpty ? "Call ended. Open Memory to review it." : "Call ended."
+        feedback = currentSaved ? "Call ended. Open Memory to review it." : "Call ended."
     }
 
     func cancelLookups() {
@@ -209,12 +222,53 @@ extension Desk {
         loadingAgenda = true
         agendaRefresh = date.addingTimeInterval(300)
         agendaTask = Task { [weak self,readAgenda] in
+            guard !Task.isCancelled else { return }
             let events = await readAgenda(date)
             guard let self, !Task.isCancelled, !self.paused else { return }
             self.loadingAgenda = false
-            self.agenda = Appointment.schedule(events ?? [],at:date)
-            self.agendaStatus = events == nil ? "Calendar unavailable. Check your calendar connection." :
+            let now = self.agendaNow()
+            let available = events != nil && now < self.agendaRefresh
+            self.agenda = available ? Appointment.schedule(events ?? [],at:now,grace:Appointment.joinGrace) : []
+            self.agendaStatus = !available ? "Calendar unavailable. Check your calendar connection." :
                 self.agenda.isEmpty ? "No meetings in the next 24 hours." : ""
+            self.advanceAgenda(at:now)
+        }
+    }
+
+    func advanceAgenda(at now: Date) {
+        guard !paused else { return }
+        if joined.values.contains(where:{ $0 <= now }) { joined = joined.filter { $0.value > now } }
+        reminded = reminded.filter { $0.value > now }
+        let visible = agenda.filter { now < $0.end || ($0.actionURL != nil && now < $0.end + Appointment.joinGrace) }
+        if visible.count != agenda.count {
+            agenda = visible
+            if agenda.isEmpty { agendaStatus = "No meetings in the next 24 hours." }
+        }
+        if !choices.isEmpty {
+            let valid = choices.filter { $0.start <= now && now < $0.end && agenda.contains($0) }
+            if valid != choices {
+                choices = valid
+                feedback = valid.isEmpty ? "The calendar changed. Check it again." : "Choose a meeting to load its context."
+            }
+        }
+        if let nextCallEvent, now >= nextCallEvent.expires { self.nextCallEvent = nil }
+        let next = agenda.first { $0.start > now }.map { event in
+            MeetingCountdown(event:event,minutes:Int(ceil(event.start.timeIntervalSince(now) / 60)))
+        }
+        if next != nextMeeting { nextMeeting = next }
+        let cues = agenda.compactMap { event -> MeetingCue? in
+            guard event.start <= now + 120 else { return nil }
+            return MeetingCue(event:event,phase:now < event.start ? .soon : now < event.end ? .current : .recent)
+        }.sorted { $0.priority < $1.priority }
+        if cues != meetingCues { meetingCues = cues }
+        let soon = cues.filter { $0.phase == .soon && joined[Occurrence($0.event)] == nil }.map(\.event)
+        if meetingReminder.contains(where:{ !soon.contains($0) }) { meetingReminder = [] }
+        guard !loadingAgenda, now < agendaRefresh else { return }
+        let due = soon.filter { reminded[Occurrence($0)] == nil }
+        if !due.isEmpty {
+            for event in due { reminded[Occurrence(event)] = event.end + Appointment.joinGrace }
+            meetingReminder = due
+            agendaLog.debug("meeting_reminder count=\(due.count)")
         }
     }
 
@@ -224,36 +278,85 @@ extension Desk {
         agendaRefresh = .distantPast
         loadingAgenda = false
         agenda = []
+        choices = []
+        nextCallEvent = nil
+        detectedEvent = nil
+        nextMeeting = nil
+        meetingCues = []
+        meetingReminder = []
         agendaStatus = ""
     }
 
+    func joinLabel(_ event: Appointment) -> String? {
+        guard event.joinURL != nil else { return event.inviteURL == nil ? nil : "Open invite" }
+        return joined[Occurrence(event)] == nil ? "Join" : "Rejoin"
+    }
+
     func join(_ event: Appointment) {
-        guard !paused, agenda.contains(event), event.end > Date(), let url = event.joinURL else { return }
-        if !openMeeting(url) { agendaStatus = "Could not open the meeting link." }
+        let now = agendaNow()
+        guard !paused, !loadingAgenda, now < agendaRefresh, agenda.contains(event),
+              now < event.end + Appointment.joinGrace, let url = event.actionURL else {
+            agendaLog.debug("meeting_open rejected")
+            return
+        }
+        guard openMeeting(url) else {
+            agendaStatus = event.joinURL == nil ? "Could not open the calendar invite." : "Could not open the meeting link."
+            agendaLog.error("meeting_open failed")
+            return
+        }
+        agendaStatus = ""
+        guard event.joinURL != nil else {
+            if meetingReminder == [event] { meetingReminder = [] }
+            agendaLog.debug("calendar_invite opened")
+            return
+        }
+        joined[Occurrence(event)] = event.end + Appointment.joinGrace
+        // Keep the current call intact. Only the next detection may use this choice.
+        // Detection can arrive several polls after the link itself expires.
+        nextCallEvent = (Occurrence(event),now + 300)
+        if checking {
+            calendarID = UUID()
+            calendarTask?.cancel()
+            checking = false
+        }
+        choices = []
+        advanceAgenda(at:now)
+    }
+
+    private func openedMeeting(at date: Date) -> Occurrence? {
+        guard let pending = nextCallEvent, date < pending.expires else { return nil }
+        return pending.occurrence
     }
 
     func checkCalendar() {
         guard !checking, !example, !replaying else { return }
-        let token = UUID(), now = Date()
+        let token = UUID(), now = agendaNow()
         calendarID = token
         checking = true
         feedback = ""
         choices = []
         calendarTask = Task {
+            guard !Task.isCancelled else { return }
             if !paused {
                 if now >= agendaRefresh { refreshAgenda(now) }
                 await agendaTask?.value
             }
+            guard !Task.isCancelled else { return }
             let events = paused ? (await readAgenda(now) ?? []) : agenda
             let online = !events.isEmpty || agendaStatus.hasPrefix("No meetings")
             guard token == calendarID else { return }
             checking = false
-            let matches = Appointment.current(events,at:now)
+            let expected = client == nil ? openedMeeting(at:agendaNow()) : detectedEvent ?? appointment.map(Occurrence.init)
+            let matches = Appointment.current(events,at:agendaNow()).filter {
+                expected == nil || Occurrence($0) == expected
+            }
             if matches.count == 1, let event = matches.first {
-                selectEvent(event)
+                applyEvent(event)
             } else if matches.count > 1 {
                 choices = matches
                 feedback = "Overlapping meetings. Choose one to load its context."
+            } else if expected != nil {
+                feedback = "The meeting you opened has no current calendar entry."
             } else {
                 feedback = online ? "No current calendar meeting." : "Calendar unavailable. You can still use project context."
                 if !meeting.history.isEmpty { inferProject(from:meeting.history.suffix(2).joined(separator:" ")) }
@@ -262,7 +365,19 @@ extension Desk {
     }
 
     func selectEvent(_ event: Appointment) {
+        let now = agendaNow()
+        guard event.start <= now, now < event.end, !loadingAgenda else { return }
+        if paused {
+            guard choices.contains(event) else { return }
+        } else if agendaRefresh != .distantPast {
+            guard now < agendaRefresh, agenda.contains(event) else { return }
+        }
+        applyEvent(event)
+    }
+
+    private func applyEvent(_ event: Appointment) {
         appointment = event
+        if client != nil { joined[Occurrence(event)] = event.end + Appointment.joinGrace }
         choices = []
         feedback = ""
         if meeting.history.isEmpty {

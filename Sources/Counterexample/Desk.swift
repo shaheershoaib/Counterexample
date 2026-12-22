@@ -1,6 +1,35 @@
 import SwiftUI
 import Engine
 import UniformTypeIdentifiers
+import OSLog
+
+struct MeetingCountdown: Equatable {
+    let event: Appointment
+    let minutes: Int
+
+    var remaining: String {
+        minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+}
+
+struct MeetingCue: Equatable {
+    enum Phase: String { case soon = "Starting soon", current = "Now", recent = "Recently ended" }
+    let event: Appointment
+    let phase: Phase
+    var priority: Int {
+        if phase == .recent { return 3 }
+        if event.joinURL == nil { return 2 }
+        return phase == .soon ? 0 : 1
+    }
+}
+
+// Match the calendar's deduplication key without retaining notes or links.
+struct Occurrence: Hashable {
+    let title: String
+    let start: Date
+    let calendarUID: String?
+    init(_ event: Appointment) { title = event.title; start = event.start; calendarUID = event.calendarUID }
+}
 
 @MainActor
 final class Desk: ObservableObject {
@@ -16,11 +45,68 @@ final class Desk: ObservableObject {
     }
     var inspectWork: ((URL,String,String?,[String]) async -> [(String,String)])?
 
+    enum FolderAccess { case idle, checking, allowed, unavailable }
+    @Published private(set) var folderAccess = FolderAccess.idle
+    private var folderTask: Task<Void,Never>?
+    private var preparation: Task<Void,Never>?
+    private(set) var workIndex: WorkEvidence.Index?
+
+    private func prepareHistory() {
+        preparation?.cancel()
+        workIndex = nil
+        guard advising, folderAccess == .allowed, let root = workRoot, inspectWork == nil,
+              !externalWork, !holdContext || project != nil else { return }
+        let catalog = repositories, selected = project
+        preparation = Task { [weak self] in
+            while !Task.isCancelled {
+                let index = await WorkEvidence.prepare(root:root,project:selected,repositories:catalog)
+                guard !Task.isCancelled, self?.advising == true, self?.workRoot == root,
+                      self?.repositories == catalog, self?.project == selected else { return }
+                self?.workIndex = index
+                try? await Task.sleep(for:.seconds(90))
+            }
+        }
+    }
+    private var folderWaiter: AsyncStream<Void>.Continuation?
+    var probeFolder: ((URL) async -> Bool)?
+
+    private func prepareFolder() {
+        guard advising, !holdContext || project != nil, folderAccess == .idle, let root = workRoot,
+              inspectWork == nil || probeFolder != nil else { return }
+        folderAccess = .checking
+        folderTask = Task { [weak self,probeFolder] in
+            guard !Task.isCancelled else { return }
+            let allowed: Bool
+            if let probeFolder { allowed = await probeFolder(root) }
+            else { allowed = await Task.detached { WorkEvidence.canList(root) }.value }
+            guard !Task.isCancelled, self?.workRoot == root else { return }
+            self?.folderAccess = allowed ? .allowed : .unavailable
+            if allowed { self?.prepareHistory() }
+            self?.folderWaiter?.finish()
+            self?.folderWaiter = nil
+        }
+    }
+
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
         models = ReviewSettings(defaults:defaults)
         workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
+        models.onEnable = { [weak self] in
+            guard let self else { return }
+            if self.defaults === UserDefaults.standard, self.advising, let plan = self.models.codexPreparation {
+                self.models.live.prepareCodex(parallel:plan.parallel,model:plan.model)
+            }
+            self.prepareFolder()
+        }
         models.live.onWithdraw = { [weak self] in
+            self?.preparation?.cancel()
+            self?.preparation = nil
+            self?.workIndex = nil
+            self?.folderTask?.cancel()
+            self?.folderTask = nil
+            self?.folderWaiter?.finish()
+            self?.folderWaiter = nil
+            self?.folderAccess = .idle
             if self?.meeting.exchange != nil { self?.meeting.dismiss() }
         }
     }
@@ -28,14 +114,47 @@ final class Desk: ObservableObject {
     func workLookup(_ claim: String, project: String?, live: Bool = false) -> (() async -> WorkEvidence.Snapshot)? {
         guard !WorkEvidence.external(claim), let root = workRoot else { return nil }
         func lookup(_ scope: String?, _ repos: [String]) -> () async -> WorkEvidence.Snapshot {
-            { [inspectWork] in
+            { [weak self,inspectWork] in
+                if live {
+                    guard let self, self.advising, self.workRoot == root, !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
+                    self.prepareFolder()
+                    if self.folderAccess == .checking {
+                        // Race permission against the coalescing window. A prompt can block indefinitely.
+                        let (stream,waiter) = AsyncStream<Void>.makeStream()
+                        self.folderWaiter?.finish()
+                        self.folderWaiter = waiter
+                        let timeout = Task {
+                            try await Task.sleep(for:.milliseconds(50),tolerance:.milliseconds(2))
+                            waiter.finish()
+                        }
+                        var iterator = stream.makeAsyncIterator()
+                        _ = await iterator.next()
+                        timeout.cancel()
+                        guard self.folderAccess != .idle, self.advising, self.workRoot == root else { return WorkEvidence.Snapshot([]) }
+                    }
+                    guard !Task.isCancelled else { return WorkEvidence.Snapshot([]) }
+                    if self.folderAccess == .checking {
+                        return WorkEvidence.Snapshot([],limitation:"Still waiting for folder access. Retry when access is ready.",canRetry:true)
+                    }
+                    if self.folderAccess == .unavailable {
+                        return WorkEvidence.Snapshot([],limitation:"Git folder unavailable. Check folder access and retry.",canRetry:true)
+                    }
+                }
                 if let inspectWork { return WorkEvidence.Snapshot(await inspectWork(root,claim,scope,repos)) }
-                return await WorkEvidence.snapshot(root:root,claim:claim,project:scope,repositories:repos,live:live)
+                return await WorkEvidence.snapshot(root:root,claim:claim,project:scope,repositories:repos,live:live,index:live ? self?.workIndex : nil)
             }
         }
         if project == nil || !projects.contains(where:{ $0.lowercased() == project?.lowercased() }) {
             let keys = MeetingContext.identifiers(in:claim,projects:projects)
-            guard keys.count <= 1 else { return nil }
+            if keys.count > 1 {
+                guard live, project == nil else { return nil }
+                let matches = repositories.filter { path in
+                    guard let name = path.split(separator:"/").last,
+                          let key = MeetingContext.key(for:String(name)) else { return false }
+                    return keys.contains(key)
+                }
+                return matches.isEmpty ? nil : lookup(nil,matches)
+            }
             // A client name can narrow trusted Git clones without linking any meeting history.
             if let family = project ?? keys.first {
                 guard keys.isEmpty || keys.contains(family.lowercased()) else { return nil }
@@ -54,19 +173,21 @@ final class Desk: ObservableObject {
         let picker = NSOpenPanel()
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
-        picker.message = "Choose a parent folder of Git repositories. Reviews can share matching names, revisions, file paths and architecture facts. No raw patches."
+        picker.message = "Choose a parent folder of Git repositories. Reviews can share matching names, revisions, file paths, markup changes and architecture facts. No raw patches."
         picker.prompt = "Use this folder"
         if picker.runModal() == .OK { workRoot = picker.url }
     }
     @Published var showingSettings = false
 
     func investigateCue() {
+        var text: String
         if let exchange = meeting.exchange {
-            receive(Selection(text:([exchange.claim] + exchange.context).joined(separator:"\n"),notice:nil))
+            text = ([exchange.claim] + exchange.context).joined(separator:"\n")
         } else if let cue = meeting.cue {
-            let text = externalWork ? (meeting.context + [cue.trigger]).joined(separator:"\n") : cue.trigger
-            receive(Selection(text:text,notice:nil))
-        }
+            text = cue.trigger
+        } else { return }
+        if externalWork && !WorkEvidence.external(text) { text = "Scope: on their end.\n" + text }
+        receive(Selection(text:text,notice:nil))
     }
 
     var livePreview: String {
@@ -79,40 +200,78 @@ final class Desk: ObservableObject {
         return ([exchange.claim] + exchange.context.filter { $0.hasPrefix("Reply: ") }).joined(separator:"\n")
     }
 
-    var externalWork: Bool {
-        let claim = meeting.exchange?.claim ?? meeting.cue?.trigger ?? ""
-        let turns = meeting.exchange?.context ?? meeting.context
-        return WorkEvidence.external(([claim] + turns + [meeting.turns.last?.text ?? ""]).joined(separator:"\n"))
-    }
+    var externalWork: Bool { meeting.externalWork }
 
     private var reviewHits: [Passage] {
         externalWork ? [] : meeting.cue?.hits ?? []
     }
 
+    private var previousSuggestion: String? {
+        guard meeting.wantsExplanation, !externalWork, let id = meeting.explanationTarget,
+              let advice = models.live.advice(for:id), !advice.raised else { return nil }
+        return advice.line
+    }
+
     private func meetingPreview(automatic: Bool) -> String {
+        if automatic, let cue = meeting.cue {
+            let exchange = meeting.exchange
+            let turns = exchange?.context ?? meeting.liveContext
+            let hits = reviewHits.map { $0.source + " · " + $0.text }
+            var preview = ModelReview.preview(claim:exchange?.claim ?? cue.trigger,evidence:hits,
+                                              conversation:turns,live:true,external:externalWork,structured:models.provider == .apple)
+            if meeting.wantsExplanation {
+                preview += "\nThe latest turn asks for an explanation. Give the missing causal step and a different concrete consequence."
+                if let line = previousSuggestion {
+                    preview += "\nPrior private suggestion (not confirmed spoken, not evidence): " + line
+                }
+            }
+            if !holdContext, !externalWork, project == nil {
+                let keys = MeetingContext.identifiers(in:workClaim,projects:projects).sorted()
+                if !keys.isEmpty {
+                    preview += "\nPossible project names in the conversation: " + keys.prefix(12).joined(separator:", ")
+                    preview += ". Interpret acronyms in context. Comparison targets do not identify where the work happened."
+                }
+            }
+            return preview
+        }
         if let exchange = meeting.exchange {
             let hits = reviewHits.map { $0.source + " · " + $0.text }
-            return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context,live:automatic)
+            return ModelReview.preview(claim:exchange.claim,evidence:hits,cueKind:exchange.kind,conversation:exchange.context,live:automatic,external:externalWork)
         }
         guard let cue = meeting.cue else { return "" }
         let context = meeting.context.map { "Earlier in this meeting: " + $0 }
         let sources = reviewHits.map { $0.source + " · " + $0.text }
-        return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context,live:automatic)
+        return ModelReview.preview(claim:cue.trigger,evidence:sources,cueKind:cue.kind,conversation:context,live:automatic,external:externalWork)
     }
     private var advising: Bool {
         models.liveEnabled && models.canAdvise && !example && !replaying && !ended
     }
 
-    private var currentAdvice: ReviewMaterial {
+    private func currentAdvice(subject: Set<String>) -> ReviewMaterial {
         let turn = meeting.cueTurn?.id, scope = current.project, token = session
         let context = workClaim, outside = externalWork
         let off = outside || (holdContext && project == nil) || scope != MeetingContext.scope(project,projects:projects,repositories:repositories)
+        let heard = meeting.turns.last?.text
+        let version = revision, selected = project, held = holdContext, catalog = repositories
+        let grant = models.authorization, ready = !indexing && !fetching
         return ReviewMaterial(documents:outside ? [] : activeSources,evidenceCount:reviewHits.count,
+                              subject:subject,earlier:meeting.earlierStatement,currentSources:{ [weak self] in
+            guard let self else { return false }
+            return self.revision == version && self.repositories == catalog &&
+                self.models.authorization == grant && self.externalWork == outside
+        },reuseAllowed:{ [weak self] in
+            guard let self, ready, !self.indexing, !self.fetching else { return false }
+            return self.advising && self.session == token && self.revision == version &&
+                self.current.project == scope && self.project == selected && self.holdContext == held &&
+                self.repositories == catalog && self.models.authorization == grant && self.externalWork == outside
+        },heardQuestion:heard?.hasSuffix("?") == true ? heard : nil,
+                              previousSuggestion:previousSuggestion ?? (meeting.wantsExplanation ? meeting.exchange?.question : nil),
                               work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
                               passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }
             return self.advising && self.session == token && self.current.project == scope &&
-                self.meeting.cueTurn?.id == turn
+                self.meeting.cueTurn?.id == turn && self.meeting.turns.last?.id == turn &&
+                self.project == selected && self.holdContext == held && self.externalWork == outside
         })
     }
 
@@ -174,7 +333,21 @@ final class Desk: ObservableObject {
         surface = .memory
     }
     @Published var historyError = ""
-    var store: HistoryStore?
+    enum MemoryState { case inactive, locked, opening, ready }
+    @Published private(set) var memoryState = MemoryState.inactive
+    private static let memoryLog = Logger(subsystem:"local.counterexample.meetings",category:"memory")
+    private static let approvedBuild = "memoryUnlockedBuild"
+    private var memoryBuild: Data?
+    private var lockedStore: HistoryStore?
+    private var store: HistoryStore?
+    private(set) var historyTask: Task<Void,Never>?
+    @Published private var pendingMeetings: [Conversation] = []
+    var waitingForMemory: Bool { memoryState == .locked || memoryState == .opening }
+    var currentSaved: Bool { retaining && !current.turns.isEmpty && records.contains(current) }
+    var waitingToSave: Bool {
+        memoryState != .inactive && retaining && !example && !replaying && !current.turns.isEmpty && !currentSaved
+    }
+    var pendingCount: Int { pendingMeetings.count + (waitingToSave ? 1 : 0) }
     var recallEnabled = false
     private(set) var nextVoice = 1
     @Published var meeting = Meeting()
@@ -184,13 +357,23 @@ final class Desk: ObservableObject {
     @Published var callPrompt: String?
     @Published var appointment: Appointment?
     @Published var agenda: [Appointment] = []
+    @Published var nextMeeting: MeetingCountdown?
+    @Published var meetingCues: [MeetingCue] = []
+    @Published var meetingReminder: [Appointment] = []
+    @Published var joined: [Occurrence:Date] = [:]
+    var nextCallEvent: (occurrence: Occurrence, expires: Date)?
+    var detectedEvent: Occurrence?
+    var reminded: [Occurrence:Date] = [:]
+    var agendaNow: () -> Date = Date.init
     @Published var agendaStatus = ""
     @Published var loadingAgenda = false
     var agendaTask: Task<Void,Never>?
     var agendaRefresh = Date.distantPast
     var readAgenda: (Date) async -> [Appointment]? = { date in
         await Task.detached(priority:.utility) {
-            if let remote = try? ConnectedSources.calendar(at:date,upcoming:true) { return remote }
+            if let remote = try? ConnectedSources.calendar(at:date,upcoming:true) {
+                return Appointment.resolvingCalls(remote) { MeetingMonitor.localEvents(at:date,upcoming:true) }
+            }
             guard MeetingMonitor.calendarAllowed else { return nil }
             return MeetingMonitor.localEvents(at:date,upcoming:true)
         }.value
@@ -200,7 +383,9 @@ final class Desk: ObservableObject {
     @Published var projects: [String] = []
     @Published var project: String?
     @Published var localRoot: URL?
-    var repositories: [String] = []
+    var repositories: [String] = [] {
+        didSet { if oldValue != repositories { prepareHistory() } }
+    }
     @Published var contextNote = ""
     @Published var checking = false
     @Published var fetching = false
@@ -263,6 +448,7 @@ final class Desk: ObservableObject {
     func reset(sample: Bool = false, switching: Bool = false) {
         models.endMeeting()
         audio.stop()
+        if waitingToSave { pendingMeetings.append(current) }
         current = Conversation()
         manual = false
         excludedNotes = 0
@@ -273,6 +459,7 @@ final class Desk: ObservableObject {
         callPrompt = nil
         cancelLookups()
         client = nil
+        detectedEvent = nil
         appointment = nil
         choices = []
         project = nil
@@ -316,6 +503,7 @@ final class Desk: ObservableObject {
         let old = meeting.cue?.id
         let exchange = meeting.exchange?.id
         if let voice { nextVoice = max(nextVoice,voice + 1) }
+        let preceding = meeting.turns.last?.id
         let previousLine = models.live.spokenLine
         meeting.hear(text,force:force,speaker:speaker,voice:voice,wording:wording,advising:advising)
         if let previousLine, meeting.exchange?.id != exchange, meeting.exchange?.reply == nil,
@@ -330,7 +518,16 @@ final class Desk: ObservableObject {
             current.updated = Date()
         }
         inferProject(from:text)
-        if meeting.cue?.id != old || meeting.exchange?.id != exchange { refresh(newTurn:true) }
+        if meeting.cue?.id == old, meeting.exchange?.id == exchange, models.live.busy,
+           meeting.turns.last?.id != models.live.turnID {
+            models.live.cancel()
+        }
+        if meeting.cue?.id != old || meeting.exchange?.id != exchange {
+            if advising, meeting.directExplanation, let preceding, let turn = meeting.cueTurn?.id,
+               models.live.explain(from:preceding,for:turn) {
+                refresh()
+            } else { refresh(newTurn:true) }
+        }
         checkpoint()
     }
 
@@ -349,6 +546,7 @@ final class Desk: ObservableObject {
     func reviewLastTurn() {
         guard !ended, !example, !replaying, !meeting.turns.isEmpty else { return }
         guard models.canAdvise else { showingSettings = true; return }
+        if folderAccess == .unavailable { folderAccess = .idle }
         models.liveEnabled = true
         meeting.prepareLatest()
         refresh(newTurn:true)
@@ -390,9 +588,12 @@ final class Desk: ObservableObject {
     func refresh(newTurn: Bool = false) {
         generation?.cancel()
         let advisor = models.live
-        if newTurn || (meeting.cue == nil && meeting.exchange?.reply == nil) { advisor.cancel() }
+        let awaitingReply = meeting.exchange != nil && meeting.exchange?.reply == nil
+        if !awaitingReply && (newTurn || meeting.cue == nil) { advisor.cancel() }
         if advising && newTurn && (meeting.cue != nil || meeting.exchange?.reply != nil) {
-            advisor.advise(models,preview:meetingPreview(automatic:true),material:currentAdvice)
+            let topic = externalWork ? "" : workClaim
+            let subject = meeting.prepareLiveEvidence(for:topic,projects:projects)
+            advisor.advise(models,preview:meetingPreview(automatic:true),material:currentAdvice(subject:subject))
         }
         showAlternative = false
         alternative = nil
@@ -447,24 +648,95 @@ final class Desk: ObservableObject {
         }
     }
 
+    func startHistory(_ archive: HistoryStore, buildID: Data?) {
+        guard memoryState == .inactive else { return }
+        lockedStore = archive
+        memoryBuild = buildID
+        memoryState = .locked
+        // The legacy Keychain may show an ACL prompt after an ad hoc update.
+        // This marker only suppresses lookups. Keychain still authorizes every read.
+        guard let buildID, !buildID.isEmpty, defaults?.data(forKey:Self.approvedBuild) == buildID else { return }
+        requestMemory(interactive:false)
+    }
+
+    func unlockMemory() { requestMemory(interactive:true) }
+
+    private func requestMemory(interactive: Bool) {
+        guard memoryState == .locked, let archive = lockedStore else { return }
+        memoryState = .opening
+        historyError = ""
+        historyTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority:.userInitiated) {
+                Result { try archive.unlock(interactive:interactive) }
+            }.value
+            guard !Task.isCancelled, let self, self.lockedStore === archive else { return }
+            self.historyTask = nil
+            switch result {
+            case .success(let records):
+                self.defaults?.set(self.memoryBuild,forKey:Self.approvedBuild)
+                self.installHistory(archive,records:records)
+                Self.memoryLog.debug("memory_open ready")
+            case .failure(let error):
+                self.defaults?.removeObject(forKey:Self.approvedBuild)
+                self.memoryState = .locked
+                switch error {
+                case HistoryStore.Failure.cancelled: self.historyError = "Unlock cancelled."
+                case HistoryStore.Failure.locked: self.historyError = "Memory is locked."
+                case HistoryStore.Failure.missingKey: self.historyError = "The original Memory key is missing."
+                case HistoryStore.Failure.invalidFile: self.historyError = "Saved meetings could not be read."
+                default: self.historyError = "Could not open Memory. Check Keychain and disk access."
+                }
+                Self.memoryLog.notice("memory_open unavailable")
+            }
+        }
+    }
+
+    // For stores whose key is already in memory. load() never accesses Keychain.
     func openHistory(_ archive: HistoryStore) {
+        guard memoryState == .inactive else { return }
+        do { try installHistory(archive,records:archive.load()) }
+        catch { historyError = "Saved meetings could not be read." }
+    }
+
+    private func installHistory(_ archive: HistoryStore, records: [Conversation]) {
+        self.records = records
+        lockedStore = nil
         store = archive
-        do {
-            records = try archive.load()
-            if archive.unreadable > 0 { historyError = "\(archive.unreadable) meetings couldn’t be opened." }
-        } catch { historyError = "Memory unavailable. Check Keychain access and reopen Counterexample." }
+        memoryState = .ready
+        retryPendingSaves()
+        if recallEnabled { updateRecall() }
+    }
+
+    func retryPendingSaves() {
+        guard let store else { return }
+        historyError = store.unreadable > 0 ? "\(store.unreadable) meetings couldn’t be opened." : ""
+        let pending = pendingMeetings
+        pendingMeetings = []
+        for record in pending where !write(record) { pendingMeetings.append(record) }
+        checkpoint()
+    }
+
+    // The saved copy can predate a failed checkpoint. Edit the latest snapshot.
+    func editableRecord(_ id: UUID) -> Conversation? {
+        pendingMeetings.first { $0.id == id } ?? records.first { $0.id == id }
     }
 
     @discardableResult
     func write(_ record: Conversation) -> Bool {
         guard let store else { return false }
+        let pending = pendingMeetings.firstIndex { $0.id == record.id }
         do {
             try store.save(record)
+            if let pending { pendingMeetings.remove(at:pending) }
+            if pendingMeetings.isEmpty && store.unreadable == 0 { historyError = "" }
             if let index = records.firstIndex(where:{ $0.id == record.id }) { records[index] = record }
             else { records.insert(record,at:0) }
             return true
         } catch {
-            historyError = "Couldn’t save meeting history. Check Keychain access and disk space."
+            if let pending { pendingMeetings[pending] = record }
+            historyError = "Couldn’t save meeting history. Check disk space and folder access."
+            Self.memoryLog.error("memory_save failed")
             return false
         }
     }
@@ -502,7 +774,7 @@ final class Desk: ObservableObject {
             current.names = meeting.names
             checkpoint()
             refresh()
-        } else if var record = records.first(where:{ $0.id == id }) {
+        } else if var record = editableRecord(id) {
             record.names[voice] = clean.isEmpty ? nil : clean
             if write(record) { updateRecall() }
         }
@@ -516,7 +788,7 @@ final class Desk: ObservableObject {
             if let i = current.turns.firstIndex(where:{ $0.id == turn }) { current.turns[i].voice = voice }
             checkpoint()
             refresh()
-        } else if var record = records.first(where:{ $0.id == id }),
+        } else if var record = editableRecord(id),
                   let i = record.turns.firstIndex(where:{ $0.id == turn }) {
             record.turns[i].voice = voice
             if write(record) { updateRecall() }
@@ -527,6 +799,8 @@ final class Desk: ObservableObject {
         guard let store else { return }
         do {
             try store.remove(id)
+            pendingMeetings.removeAll { $0.id == id }
+            if pendingMeetings.isEmpty && store.unreadable == 0 { historyError = "" }
             invalidateReviews()
             records.removeAll { $0.id == id }
             if id == current.id {

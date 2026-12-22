@@ -2,6 +2,14 @@ import Foundation
 public struct Meeting {
     public var coach = Coach()
     public var recall = Recall()
+
+    public mutating func prepareLiveEvidence(for text: String, projects: [String]) -> Set<String> {
+        let subject = Coach.liveSubject(text,projects:projects)
+        let remembered = recall.suggest(text)?.hits.filter { Coach.supports($0,subject:subject) } ?? []
+        let hits = remembered.isEmpty ? coach.rank(text,prior:context,subject:subject) : remembered
+        cue?.hits = hits
+        return subject
+    }
     public var mode = Mode.demo
     public private(set) var turns: [Turn] = []
     public var names: [Int:String] = [:]
@@ -44,13 +52,55 @@ public struct Meeting {
     }
     public private(set) var exchange: Exchange?
     private var exchangeTurn = 0
+    private var outsideScope = false
+    public var externalWork: Bool {
+        if outsideScope { return true }
+        let claim = exchange?.claim ?? cue?.trigger ?? ""
+        let recent = (exchange?.context ?? []) + liveContext
+        return WorkEvidence.external(([claim] + recent + [turns.last?.text ?? ""]).joined(separator:"\n"))
+    }
 
     public mutating func asked(_ wording: String) {
         guard let cue else { return }
+        outsideScope = externalWork
         exchange = Exchange(claim:exchange?.claim ?? cue.trigger,kind:exchange?.kind ?? cue.kind,
                             question:wording,previous:Array((exchange?.context ?? context).suffix(5)),reply:nil)
         exchangeTurn = sourceTurn
         self.cue = nil
+    }
+
+    // Routing only. The model decides whether the new turn warrants a response.
+    private static func elaboration(_ text: String) -> Bool {
+        text.contains(#/(?i)(?:^|\b(?:asks?|asked|says?|said)\s*[:,]?\s*["'“]?)(?:why(?: not| is that| would that be| does (?:it|that) matter)?|how (?:so|come|would that work)|what (?:do you mean|makes you say that|about that)|(?:can|could) you (?:explain|elaborate|give an example)|for example|tell me more|such as)[?.!'"”\s]*$/#)
+    }
+
+    public private(set) var explanationTarget: UUID?
+    public var directExplanation: Bool {
+        guard let reply = exchange?.reply, wantsExplanation else { return false }
+        return reply.wholeMatch(of:#/(?i)(?:[\p{L}'’-]+ (?:asks?|asked|says?|said)\s*[:,]?\s*["'“]?)?(?:why|how so|how come|why is that|why does that matter|can you give an example|for example|what do you mean)[?!. "'”]*/#) != nil
+    }
+
+    public var wantsExplanation: Bool { exchange?.reply.map(Self.elaboration) == true }
+
+    // Local quotation only. Do not promote a participant's assertion to independent evidence.
+    public var earlierStatement: String? {
+        guard let latest = turns.last, !wantsExplanation else { return nil }
+        let terms = Coach.liveSubject(latest.text,projects:[]).filter { $0.count >= 4 }
+        guard terms.count >= 2 else { return nil }
+        let prior = turns.dropLast().suffix(min(5,max(0,sourceTurn - 1 - contextFloor)))
+        var best = 1, match: String?
+        for turn in prior.reversed() where turn.text != latest.text {
+            let text = String(turn.text.prefix(220))
+            let score = terms.intersection(Coach.tokens(text)).count
+            guard score > best, ModelReview.shareable(text) else { continue }
+            best = score
+            match = turn.label(names) + " · " + text
+        }
+        return match
+    }
+
+    public var liveContext: [String] {
+        turns.dropLast().suffix(min(5,max(0,sourceTurn - 1 - contextFloor))).map { $0.label(names) + ": " + $0.text }
     }
 
     private mutating func continueExchange(_ text: String, speaker: Speaker, wording: String?, advising: Bool) -> Bool {
@@ -74,17 +124,19 @@ public struct Meeting {
         if lower.wholeMatch(of:#/(?:ok(?:ay)?|thanks?|one (?:moment|second)|let me check|hang on|um+|uh+)[.!, ]*/#) != nil {
             return waiting || cue != nil
         }
-        guard speaker != .you, !lower.hasSuffix("?"),
+        let explanation = advising && Self.elaboration(text)
+        guard (speaker != .you || explanation), (!lower.hasSuffix("?") || explanation),
               !["new topic","moving on","separately","unrelated","switching gears"].contains(where:lower.hasPrefix) else { return false }
-        let fresh = coach.suggest(text,mode:mode)
-        let prototype = topic == "Prototype estimate"
+        let fresh = advising ? nil : coach.suggest(text,mode:mode)
+        let prototype = !advising && topic == "Prototype estimate"
         let aboutEstimate = prototype && ["prototype","backend","endpoint","real api","production","mock","permission","ci ","pipeline","ui only","frontend","existing records"].contains(where:lower.contains)
         let response = ["he said","she said","they said","yes","no,","actually","we did","i did","it was","we tested","we confirmed","that's right","the answer"].contains(where:lower.hasPrefix) || lower.contains(" said ")
         if let fresh {
             let detail = aboutEstimate && ["Visibility","Check behavior","Exception"].contains(fresh.kind)
             if !detail && !(fresh.kind == topic && (response || waiting)) { return false }
         }
-        guard waiting || response || aboutEstimate else { return false }
+        let clarification = advising && lower.contains(#/^(?:to clarify|except|but |because |that assumes|we already|that's|that was|it was|the reason|in fact|not quite|correction|only |we also )/#)
+        guard waiting || response || aboutEstimate || explanation || clarification else { return false }
         guard let claim = exchange?.claim ?? cue?.trigger else { return false }
         let question = waiting ? exchange?.question ?? "" : ""
         var prior = exchange.map { $0.reply == nil ? $0.previous : $0.context } ?? context
@@ -92,12 +144,13 @@ public struct Meeting {
         if advising, prior.count > 3, let first = prior.dropLast(3).first(where:{ $0.hasPrefix("Reply: ") }) {
             prior = [first] + prior.suffix(2)
         }
+        explanationTarget = explanation ? cueTurn?.id : nil
         let next = Exchange(claim:claim,kind:topic,question:question,previous:Array(prior.suffix(5)),reply:text)
         exchange = next
         exchangeTurn = sourceTurn
         if advising {
             cuePosition = sourceTurn
-            cue = Cue(kind:"Follow-up",question:"",hits:coach.rank(text,prior:[claim,question],prototype:prototype),trigger:text)
+            cue = Cue(kind:"Follow-up",question:"",hits:[],trigger:text)
             return true
         }
         let fallback = Coach.reply(to:next)
@@ -142,11 +195,13 @@ public struct Meeting {
     public mutating func hear(_ text: String, force: Bool = false, speaker: Speaker = .others, voice: Int? = nil, wording: String? = nil, advising: Bool = false) {
         let turn = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
         guard !turn.isEmpty else { return }
+        if cue != nil || exchange != nil { outsideScope = externalWork }
         turns.append(Turn(turn,speaker:speaker,voice:voice))
         sourceTurn += 1
         if turns.count > 300 { turns.removeFirst() }
         if continueExchange(turn,speaker:speaker,wording:wording,advising:advising) { return }
-        if exchange != nil {
+        outsideScope = false
+        if exchange != nil || (advising && ["new topic","moving on","separately","unrelated","switching gears"].contains(where:turn.lowercased().hasPrefix)) {
             contextFloor = sourceTurn - 1
             exchange = nil
             cue = nil
@@ -154,9 +209,9 @@ public struct Meeting {
         if advising {
             guard turn != discarded else { return }
             let prior = Array(history.dropLast().suffix(priorCount()))
-            let hint = suggest(turn,speaker:speaker,prior:prior,force:false)
-            guard hint != nil || speaker == .typed || turn.split(whereSeparator:\.isWhitespace).count >= 7 else { return }
-            cue = Cue(kind:hint?.kind ?? "Claim",question:"",hits:hint?.hits ?? coach.rank(turn,prior:prior),trigger:turn)
+            guard speaker == .typed || turn.hasSuffix("?") || turn.split(whereSeparator:\.isWhitespace).count >= 4 ||
+                  Self.elaboration(turn) || suggest(turn,speaker:speaker,prior:prior,force:false) != nil else { return }
+            cue = Cue(kind:"Claim",question:"",hits:[],trigger:turn)
             cuePosition = sourceTurn
             discarded = nil
             return
@@ -209,6 +264,7 @@ public struct Meeting {
 
     public mutating func dismiss() {
         contextFloor = sourceTurn
+        outsideScope = false
         exchange = nil
         discarded = cue?.trigger
         cue = nil

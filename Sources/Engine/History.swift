@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 
 public enum Speaker: String, Codable {
@@ -123,7 +124,13 @@ public final class HistoryStore {
     private var key: SymmetricKey?
     private let files = FileManager.default
     public private(set) var unreadable = 0
-    enum Failure: Error { case keychain, invalidFile }
+    public enum Failure: Error { case locked, cancelled, missingKey, keychain, invalidFile }
+    var readKey: ([String:Any]) -> (OSStatus,Data?) = { query in
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary,&item)
+        return (status,item as? Data)
+    }
+    var addKey: ([String:Any]) -> OSStatus = { SecItemAdd($0 as CFDictionary,nil) }
 
     public init(directory: URL, key: SymmetricKey? = nil) {
         self.directory = directory
@@ -134,28 +141,42 @@ public final class HistoryStore {
         HistoryStore(directory:URL.applicationSupportDirectory.appending(path:"Counterexample/History"))
     }
 
-    private func encryptionKey(create: Bool) throws -> SymmetricKey {
-        if let key { return key }
+    // Only an explicit unlock may prompt or create the initial key. A save never
+    // initiates Keychain access, including after a declined or cancelled unlock.
+    public func unlock(interactive: Bool) throws -> [Conversation] {
+        if key != nil { return try load() }
+        let entries = try listing()
         var query: [String:Any] = [
             kSecClass as String:kSecClassGenericPassword,
             kSecAttrService as String:"local.counterexample.meetings.history",
             kSecAttrAccount as String:"archive-v1",
-            kSecReturnData as String:true
         ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary,&item)
-        let result: SymmetricKey
-        if status == errSecSuccess, let data = item as? Data, data.count == 32 {
-            result = SymmetricKey(data:data)
-        } else if status == errSecItemNotFound, create {
-            result = SymmetricKey(size:.bits256)
-            query[kSecReturnData as String] = nil
+        var request = query
+        request[kSecReturnData as String] = true
+        if !interactive {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            request[kSecUseAuthenticationContext as String] = context
+        }
+        let (status,data) = readKey(request)
+        switch status {
+        case errSecSuccess:
+            guard let data, data.count == 32 else { throw Failure.keychain }
+            key = SymmetricKey(data:data)
+        case errSecItemNotFound:
+            guard entries.isEmpty else { throw Failure.missingKey }
+            guard interactive else { throw Failure.locked }
+            let result = SymmetricKey(size:.bits256)
             query[kSecValueData as String] = result.withUnsafeBytes { Data($0) }
             query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            guard SecItemAdd(query as CFDictionary,nil) == errSecSuccess else { throw Failure.keychain }
-        } else { throw Failure.keychain }
-        key = result
-        return result
+            guard try listing().isEmpty, addKey(query) == errSecSuccess else { throw Failure.keychain }
+            key = result
+        case errSecUserCanceled: throw Failure.cancelled
+        case errSecInteractionNotAllowed,errSecAuthFailed: throw Failure.locked
+        default: throw Failure.keychain
+        }
+        do { return try load() }
+        catch { key = nil; throw error }
     }
 
     private func url(_ id: UUID) -> URL {
@@ -171,18 +192,18 @@ public final class HistoryStore {
     }
 
     public func save(_ record: Conversation) throws {
-        let entries = try listing()
-        let key = try encryptionKey(create:entries.isEmpty)
+        guard let key else { throw Failure.locked }
+        _ = try listing()
         let data = try JSONEncoder().encode(record)
         guard let sealed = try AES.GCM.seal(data,using:key).combined else { throw Failure.invalidFile }
         try sealed.write(to:url(record.id),options:.atomic)
     }
 
     public func load() throws -> [Conversation] {
+        guard let key else { throw Failure.locked }
         unreadable = 0
         let entries = try listing()
         guard !entries.isEmpty else { return [] }
-        let key = try encryptionKey(create:false)
         var records: [Conversation] = []
         for file in entries {
             do {
@@ -199,6 +220,7 @@ public final class HistoryStore {
     }
 
     public func remove(_ id: UUID) throws {
+        guard key != nil else { throw Failure.locked }
         guard try listing().contains(where:{ $0.lastPathComponent == url(id).lastPathComponent }) else { throw Failure.invalidFile }
         try files.removeItem(at:url(id))
     }

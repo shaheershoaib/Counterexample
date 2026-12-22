@@ -119,9 +119,19 @@ public enum ConnectedSources {
                   let name = event["summary"] as? String, Appointment.visibleTitle(name),
                   let start = formatter.date(from:event["start"] as? String ?? ""),
                   let end = formatter.date(from:event["end"] as? String ?? "") else { return nil }
+            let conference = (event["conference_data"] ?? event["conferenceData"]) as? [String:Any]
+            let entries = (conference?["entry_points"] ?? conference?["entryPoints"]) as? [[String:Any]] ?? []
+            var links = [event["hangout_link"],event["hangoutLink"]].compactMap { $0 as? String }
+            for entry in entries.prefix(12) {
+                if (entry["entry_point_type"] ?? entry["entryPointType"]) as? String == "video",
+                   let uri = entry["uri"] as? String { links.append(uri) }
+            }
+            let updated = (event["updated"] as? String).flatMap {
+                formatter.date(from:$0) ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds:true).parse($0))
+            }
             return Appointment(title:name,start:start,end:end,notes:event["description"] as? String ?? "",
-                               joinURL:(event["hangout_link"] as? String).flatMap { URL(string:$0) },
-                               location:event["location"] as? String ?? "")
+                               location:event["location"] as? String ?? "",calendarInvite:event["url"] as? String,
+                               videoLinks:links,calendarUID:event["i_cal_uid"] as? String,modified:updated)
         }
     }
 
@@ -129,7 +139,7 @@ public enum ConnectedSources {
         let client = try Reader()
         defer { client.close() }
         let format = ISO8601DateFormatter()
-        let data = try client.read(.calendar,["time_min":format.string(from:date.addingTimeInterval(-60)),
+        let data = try client.read(.calendar,["time_min":format.string(from:date - (upcoming ? Appointment.joinGrace : 60)),
                                                "time_max":format.string(from:date.addingTimeInterval(upcoming ? 86400 : 120)),
                                                "max_results":upcoming ? 50 : 20])
         guard let list = data["events"] as? [[String:Any]] else { throw Reader.Failure.invalid }

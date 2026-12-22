@@ -8,8 +8,8 @@
     <key>CFBundleExecutable</key><string>Counterexample</string>
     <key>CFBundleIconFile</key><string>Counterexample.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.7.6</string>
-    <key>CFBundleVersion</key><string>15</string>
+    <key>CFBundleShortVersionString</key><string>0.8.17</string>
+    <key>CFBundleVersion</key><string>37</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSServices</key>
@@ -24,7 +24,7 @@
     </array>
     <key>LSUIElement</key><true/>
     <key>NSHumanReadableCopyright</key><string>Copyright 2026 Shaheer Shoaib. Apache License 2.0.</string>
-    <key>NSCalendarsFullAccessUsageDescription</key><string>Match an active call to a calendar event. Counterexample only reads event details.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Counterexample reads events to show meeting reminders, offer Join and match an active call. It never changes your calendar.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Turn meeting audio into questions using on-device English speech recognition.</string>
     <key>NSMicrophoneUsageDescription</key><string>Include your voice when you choose Both or Microphone and start listening.</string>
