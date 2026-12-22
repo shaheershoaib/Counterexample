@@ -327,6 +327,13 @@ final class ReviewRun: ObservableObject {
         return answer.split(separator:"\n").dropLast().joined(separator:" ")
     }
 
+    // Place the decision after the evidence. With one fact it belongs in
+    // the opening even if that leaves no separate illustration to offer.
+    private static let opening = """
+
+    End of sources. If intervening, put the actual action, exception or rule from the evidence or earlier turns in the FIRST sentence and explain its effect. Replace vague comparisons with what actually happened. If there's only one fact, use it up front and cite it in the reason. Stay conditional when unsure.
+    """
+
     private static let liveOffer = """
     Answer now using the evidence already here. Only if no useful intervention is possible without a missing project fact, reply only with LOOKUP followed by up to five specific keywords separated by spaces.
 
@@ -383,9 +390,9 @@ final class ReviewRun: ObservableObject {
             let label = "[R\(count + 1)]"
             let record = "\(label) \(title) · \(detail) Screen: \(change.screen). \(change.context)"
             let guidance = """
-            PASS if the stated work is already covered. A related edit cannot expand the claim.
-            Summarize the scope difference in one sentence. For estimates contrast prototype edits (if verified) with delivery. Include planned endpoint work and signed-in permissions together if supported. Keep new distinct from changed. Never assume missing work. For readiness lead with the action's outcome.
-            Save names and details for the example. On the named screen prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
+            End of evidence. PASS if the stated work is already covered. A related edit cannot expand the claim.
+            For estimates, say which work the verified setting simplified and what delivery involves. The opening must name both planned endpoint work and signed-in permissions when the evidence makes both relevant. Keep new distinct from changed. Never assume missing work. For readiness lead with the action's outcome.
+            In the example name the screen and prefer an unresolved decision and the shortcut hiding it, a different fact from the opening. Cite \(label) for the screen and any documented plan. Cite controls separately. Skip the edit and its label unless directly needed.
             """
             return (record,guidance,change)
         }
@@ -424,8 +431,8 @@ final class ReviewRun: ObservableObject {
         let screen = git ? changes.screenEvidence(facts,after:count) : nil
         let evidence = screen.map { [$0.record] } ?? Self.records(facts,prefix:prefix,after:count)
         let labels = Set(evidence.indices.map { "[\(prefix)\(count+$0+1)]" })
-        let prompt = (screen.map { $0.guidance + "\n" } ?? "") +
-            ModelReview.examplePrompt(context:context,evidence:evidence,structured:provider == .apple)
+        let prompt = ModelReview.examplePrompt(context:context,evidence:evidence,structured:provider == .apple) +
+            (screen.map { "\n" + $0.guidance } ?? Self.opening)
         guard prompt.count <= 8000, ModelReview.shareable(prompt), !settings.containsKey(in:prompt) else { return nil }
         try Task.checkCancellation()
         additionalSource = evidence.first
@@ -602,7 +609,7 @@ final class ReviewRun: ObservableObject {
                         if ModelReview.shareable(record), !settings.containsKey(in:record),
                            preview.count + record.count + guidance.count + 2 <= 8000 {
                             if preview.hasPrefix(offer) { preview.removeFirst(offer.count) }
-                            preview = guidance + "\n" + preview + "\n" + record
+                            preview += "\n" + record + "\n" + guidance
                             sources.append(record)
                             changes.byLabel[label] = change
                             includedTrace = true
@@ -653,6 +660,10 @@ final class ReviewRun: ObservableObject {
                         }
                     }
                     investigationTask = extra
+                }
+                if live, !final, !includedTrace, preview.count + Self.opening.count <= 8000,
+                   !settings.containsKey(in:Self.opening) {
+                    preview += Self.opening
                 }
                 if provider != .apple { requests.append(preview) }
                 draft = nil

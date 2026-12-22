@@ -24,8 +24,12 @@ final class ModelReviewTests: XCTestCase {
                 XCTAssertTrue(prompt.contains("test the conclusion against earlier turns"))
                 XCTAssertTrue(prompt.contains("overall conclusion and why"))
                 XCTAssertTrue(prompt.contains("decisive fact or action in the opening"))
+                XCTAssertTrue(prompt.contains("what changes the outcome"))
+                XCTAssertTrue(prompt.contains("reversing the claim"))
+                XCTAssertFalse(prompt.contains("one spoken summary"))
                 XCTAssertTrue(prompt.contains("what made the work smaller"))
-                XCTAssertTrue(prompt.contains("Reserve the named example for the reason"))
+                XCTAssertTrue(prompt.contains("Start with the concrete action or rule"))
+                XCTAssertFalse(prompt.contains("Reserve the named example"))
                 XCTAssertFalse(prompt.contains("acknowledge the quick part"))
             }
             XCTAssertFalse(next.contains("Use PASS when silent"))

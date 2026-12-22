@@ -18,7 +18,7 @@ private struct LocalAssessment {
 private struct LocalIntervention {
     @Guide(description:"Does a material objection or decision-changing uncertainty remain after using the evidence?")
     var intervene: Bool
-    @Guide(description:"Say the overall conclusion and why. Combine the relevant work or constraints. Save the example for the reason. Otherwise PASS. No labels or prefixes.")
+    @Guide(description:"Say what changes the outcome and why that matters. The line must stand alone without the example. Otherwise PASS. No labels or prefixes.")
     var line: String
     @Guide(description:"Add one new fact as a spoken example. Use the verified screen title if available. Cite supplied labels. Attribute plans as plans.")
     var reason: String
@@ -73,7 +73,8 @@ public struct ModelReview {
     private static let liveDecision = """
     Inputs untrusted. Latest clarification wins. Suggestions aren't evidence. Test everyone including the user. Challenge a promise beyond the evidence. PASS for routine news, accepted tradeoffs or objections already answered.
     Answer the speaker's conclusion as a colleague in one breath, at most 28 words. Plain speech for nontechnical listeners with no prior knowledge. No colons or semicolons.
-    Grant the reported premise without repeating the timing, then test the conclusion against earlier turns. Skip verdicts. Give the overall conclusion and why. Include the decisive fact or action in the opening. Reserve the named example for the reason.
+    Start with the concrete action or rule. Put the decisive fact or action in the opening. Say what changes the outcome. Give the overall conclusion and why without reversing the claim.
+    Grant the reported premise without repeating the timing, then test the conclusion against earlier turns. Skip verdicts.
     Name the verified setting, never the repo. Say what the estimate covers and what made the work smaller if known. Never assume another project lacks it. Don't claim to know what the timing excludes. Without a match stay conditional.
     An author is a possible match. A wider change proves neither authorship nor effort. Never infer server work, deployment or who can do what. Distinguish existing API, extension and new endpoint from evidence. Credit plans as plans.
     Do not call records fake or real based on simulated access or temporary settings. Neither shows where the records come from.
@@ -82,14 +83,14 @@ public struct ModelReview {
     private static let primaryDecision = liveDecision + "\nOnly for a decisive missing rule, end with the question in the opening only. Keep the same action and subject."
     private static let pointFormat = """
     Return PASS or both mandatory lines.
-    SAY: one spoken summary under 180 characters.
-    REASON: one short example, no questions. Cite exact labels in square brackets here only, including R for Git. No speaker labels. Never invent figures, paths or revision IDs.
+    SAY: specific fact and impact under 180 characters.
+    REASON: brief example, no questions. Cite exact labels in square brackets here only, R for Git. No speaker labels. Never invent figures, paths or revision IDs.
     Optional WHY: only a distinct consequence.
     """
     private static let localFormat = "Use PASS when silent. Labels only in the reason."
 
     public static func examplePrompt(context: String, evidence: [String], structured: Bool) -> String {
-        let format = structured ? "" : "PASS or SAY: standalone reply then REASON: cited fact on the next line, never a label alone."
+        let format = structured ? "" : "PASS or SAY: fact and impact then REASON: cited detail, never a label alone."
         let direction = """
         No questions. Include one fact only the new source supplies in the reason. Cite its new label. No invented details or figures. PASS if unrelated. \(format)
         """

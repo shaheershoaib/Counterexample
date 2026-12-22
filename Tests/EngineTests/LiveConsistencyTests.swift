@@ -10,11 +10,11 @@ final class LiveConsistencyTests: XCTestCase {
     }
 
     func testRankedAndDelayedPolicyGiveTheSameExampleAndImmediateExplanation() async throws {
-        let point = "An online booking doesn't guarantee immediate admission."
+        let point = "Some online bookings still need approval before anyone can come in."
         let fact = "School groups need approval before they can visit."
         let policy = "Museum bookings for school groups need approval before they can visit."
         for delayed in [false,true] {
-            for speaker in [Speaker.typed,.others] {
+            for speaker in [Speaker.typed,.others,.you] {
                 let desk = Desk(), run = desk.models.live
                 desk.retaining = false
                 desk.manual = speaker == .typed
@@ -35,6 +35,8 @@ final class LiveConsistencyTests: XCTestCase {
                     calls += 1
                     if delayed && calls == 1 { return "SAY: \(point)\nOnline booking only covers the reservation." }
                     XCTAssertTrue(prompt.contains(citation + " Visitor policy"))
+                    XCTAssertTrue(prompt.contains("what changes the outcome"))
+                    XCTAssertFalse(prompt.contains("Save names and details"))
                     return "SAY: \(point)\n\(fact) \(citation)"
                 }
                 desk.hear("All museum bookings mean you can visit immediately.",speaker:speaker)

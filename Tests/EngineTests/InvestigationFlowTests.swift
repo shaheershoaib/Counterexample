@@ -86,8 +86,11 @@ final class InvestigationFlowTests: XCTestCase {
                 XCTAssertTrue(prompts.first?.contains("Cite [R2] for the screen and any documented plan") == true)
                 XCTAssertTrue(prompts.first?.contains("prefer an unresolved decision") == true)
                 XCTAssertTrue(prompts.first?.contains("different fact from the opening") == true)
-                XCTAssertTrue(prompts.first?.contains("Save names and details for the example") == true)
-                XCTAssertTrue(prompts.first?.contains("Summarize the scope difference") == true)
+                let prompt = try XCTUnwrap(prompts.first)
+                XCTAssertFalse(prompt.contains("Save names and details"))
+                let sourceEnd = try XCTUnwrap(prompt.range(of:detail)?.upperBound)
+                XCTAssertTrue(prompt[sourceEnd...].contains("The opening must name both"))
+                XCTAssertTrue(prompts.first?.contains("End of evidence.") == true)
                 XCTAssertTrue(prompts.first?.contains("endpoint work and signed-in permissions") == true)
                 XCTAssertTrue(prompts.first?.contains("PASS if the stated work is already covered") == true)
                 XCTAssertFalse(prompts.first?.contains("start with what the earlier version already supplied") == true)
@@ -172,8 +175,9 @@ final class InvestigationFlowTests: XCTestCase {
         run.perform = { _,_,_,prompt in
             let late = prompt.contains("[R2]")
             XCTAssertEqual(prompt.contains("Cite [R2] for the screen and any documented plan"),late)
-            XCTAssertEqual(prompt.contains("Save names and details for the example"),late)
-            XCTAssertEqual(prompt.contains("Summarize the scope difference"),late)
+            XCTAssertFalse(prompt.contains("Save names and details"))
+            XCTAssertEqual(prompt.components(separatedBy:"Screen: Seat availability.").last?.contains("The opening must name both"),late)
+            XCTAssertEqual(prompt.contains("End of evidence."),late)
             XCTAssertFalse(prompt.contains("what the prototype already gave us"))
             XCTAssertEqual(prompt.contains("Screen: Seat availability. It already received a count of available seats."),late)
             return "SAY: \(line)\n" + (late ? reason : "The seat list was already available [R1].")
@@ -2307,6 +2311,8 @@ final class InvestigationFlowTests: XCTestCase {
             desk.manual = true
             desk.models.liveEnabled = true
             for (line,grade) in [
+                ("A quick setup doesn't make every event easy to set up.","vague"),
+                ("That estimate only covers comparable work.","vague"),
                 ("We can promise an afternoon if we can fit everything in.","vague"),
                 ("Moving a table in that room requires a permit.","unsupported"),
                 ("The last room was furnished, so be careful.","vague"),
@@ -2314,9 +2320,10 @@ final class InvestigationFlowTests: XCTestCase {
                 ("The last room was furnished, but this crew might need to arrange seating.","specific"),
                 ("Moving one table tells us little about furnishing an empty room.","specific")
             ] {
-                run.perform = { _,_,_,_ in
+                run.perform = { _,_,_,prompt in
                     XCTAssertNil(run.firstLineMS)
                     XCTAssertNotNil(run.earlyEvidence)
+                    XCTAssertTrue(prompt.components(separatedBy:"otherwise furnished room.").last?.contains("actual action") == true)
                     return "SAY: \(line)\nThe last job was a single table move [R1]."
                 }
                 desk.hear(setupClaim,speaker:speaker)
@@ -2390,6 +2397,15 @@ final class InvestigationFlowTests: XCTestCase {
         func submit(_ desk: Desk, _ name: String, _ claim: String, speaker: Speaker = .typed,
                     grade: (ReviewRun) -> String) async throws {
             let run = desk.models.live, start = ContinuousClock.now
+            let provider = run.perform
+            defer { run.perform = provider }
+            run.perform = { model,id,key,prompt in
+                let sent = ContinuousClock.now
+                let result = try await provider(model,id,key,prompt)
+                print("Fictional timing",name,"context",start.duration(to:sent),"provider",sent.duration(to:.now),
+                      "input bytes",prompt.utf8.count,"line sizes",result.split(whereSeparator:\.isNewline).map(\.count))
+                return result
+            }
             desk.hear(claim,speaker:speaker)
             while run.busy && start.duration(to:.now) < .seconds(35) {
                 try await Task.sleep(for:.milliseconds(5))
@@ -2409,7 +2425,7 @@ final class InvestigationFlowTests: XCTestCase {
             else { verdict = grade(run) }
             let speed = verdict != "specific" ? "excluded" : elapsed < 1000 ? "under 1s" : "late"
             print(name,desk.models.modelLabel,verdict,speed,"elapsed_ms",elapsed,"review_ms",run.firstLineMS ?? -1,
-                  run.spokenLine ?? "-",run.recommendation)
+                  run.spokenLine ?? "-",run.recommendation,run.error)
             XCTAssertEqual(verdict,name == "settled" ? "quiet" : "specific")
             if verdict == "specific" { times.append(elapsed) }
         }
