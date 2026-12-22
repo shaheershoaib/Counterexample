@@ -100,6 +100,7 @@ class ScopeTest(unittest.TestCase):
     def test_existing_scan_limits(self):
         self.policy()
         for before, after in [
+                ("guard candidates.count <= 12 else { return index }", "guard candidates.count <= 120 else { return index }"),
                 ("guard (1...12).contains(names.count), active else {", "guard (1...120).contains(names.count), active else {"),
                 ("guard matches <= 6 else { break }", "guard matches <= 60 else { break }"),
                 ("guard active, data.count + bytes.count <= 384_000 else { return nil }",
@@ -128,9 +129,10 @@ class ScopeTest(unittest.TestCase):
 
     def test_skip_non_volume(self):
         self.policy()
-        self.write(LIVE, '// for repo in repositories\nlet title = "evidence.filter { example }"')
+        self.write(LIVE, '// for repo in repositories\nlet title = "evidence.filter { example }"\n'
+                         '// guard candidates.count <= 120 else { return index }')
         self.write("Sources/Counterexample/Desk.swift", 'self.project = project')
-        self.write("Sources/Counterexample/Workspace.swift", 'Text("Join").font(.caption)')
+        self.write("Sources/Counterexample/Workspace.swift", 'Text("Join").font(.caption)\nlet compact = candidates.count <= 3')
         self.write("Tests/EngineTests/Example.swift", 'let values = turns.suffix(300)')
         self.write("README.md", FETCH)
         self.commit()
