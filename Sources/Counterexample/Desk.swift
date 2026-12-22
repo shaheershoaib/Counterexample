@@ -90,7 +90,7 @@ final class Desk: ObservableObject {
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
         models = ReviewSettings(defaults:defaults)
-        workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0) }
+        workRoot = defaults?.string(forKey:"workRepositoryFolder").map { URL(fileURLWithPath:$0,isDirectory:true) }
         models.onEnable = { [weak self] in
             guard let self else { return }
             if self.defaults === UserDefaults.standard, self.advising, let plan = self.models.codexPreparation {
@@ -137,7 +137,7 @@ final class Desk: ObservableObject {
                         return WorkEvidence.Snapshot([],limitation:"Still waiting for folder access. Retry when access is ready.",canRetry:true)
                     }
                     if self.folderAccess == .unavailable {
-                        return WorkEvidence.Snapshot([],limitation:"Git folder unavailable. Check folder access and retry.",canRetry:true)
+                        return WorkEvidence.Snapshot([],limitation:"Git folder unavailable. Reconnect it, then choose Review latest.",canRetry:true)
                     }
                 }
                 if let inspectWork { return WorkEvidence.Snapshot(await inspectWork(root,claim,scope,repos)) }
@@ -169,13 +169,16 @@ final class Desk: ObservableObject {
         return lookup(project,repositories)
     }
 
-    func chooseWorkRoot() {
+    func chooseWorkRoot(using pick: @MainActor (URL?) -> URL? = { current in
         let picker = NSOpenPanel()
+        picker.directoryURL = current
         picker.canChooseDirectories = true
         picker.canChooseFiles = false
         picker.message = "Choose a parent folder of Git repositories. Reviews can share matching names, revisions, file paths, markup changes and architecture facts. No raw patches."
         picker.prompt = "Use this folder"
-        if picker.runModal() == .OK { workRoot = picker.url }
+        return picker.runModal() == .OK ? picker.url : nil
+    }) {
+        if let selection = pick(workRoot) { workRoot = selection }
     }
     @Published var showingSettings = false
 

@@ -200,6 +200,24 @@ final class CodexReviewTests: XCTestCase {
         XCTAssertTrue(spare.starts.isEmpty)
     }
 
+    func testBothLaunchModesDisableCurrentIncrementalTools() throws {
+        for server in [true,false] {
+            let task = try CodexReview.command(model:"fictional",directory:FileManager.default.temporaryDirectory,server:server)
+            let args = try XCTUnwrap(task.arguments)
+            let disabled = Set(zip(args,args.dropFirst()).compactMap { $0 == "--disable" ? $1 : nil })
+            XCTAssertTrue(args.contains("--strict-config"))
+            XCTAssertTrue(disabled.isSuperset(of:["incremental_tools","incremental_tools_legacy","incremental_exec_tools"]))
+            XCTAssertFalse(disabled.contains("incremental_tools_legacy_gcp"))
+        }
+    }
+
+    @MainActor func testInstalledCodexStartsIsolatedThreadWhenRequested() async throws {
+        guard ProcessInfo.processInfo.environment["CHECK_CODEX_STARTUP"] == "1" else { return }
+        let channel = try await LiveCodex().open()
+        let id = try await channel.start("gpt-6.2-sol")
+        XCTAssertFalse(id.isEmpty)
+    }
+
     func testLiveProcessHasNoToolsOrUserSettings() throws {
         let task = try CodexReview.command(model:"fictional",directory:FileManager.default.temporaryDirectory,server:true)
         let args = try XCTUnwrap(task.arguments)

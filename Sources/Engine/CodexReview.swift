@@ -51,7 +51,7 @@ public enum CodexReview {
         let disabled = ["shell_tool","apps","plugins","multi_agent","hooks","unified_exec","browser_use",
                         "computer_use","image_generation","shell_snapshot","skill_mcp_dependency_install",
                         "memories","goals","view_image","multi_agent_v2","code_mode_host","code_mode","in_app_browser",
-                        "incremental_tools","incremental_tools_legacy","incremental_tools_legacy_gcp","multi_agent_v2_dynamic_tools"]
+                        "incremental_tools","incremental_tools_legacy","incremental_exec_tools","multi_agent_v2_dynamic_tools"]
         let config = ["skills.include_instructions=false","skills.bundled.enabled=false","include_environment_context=false",
                       "project_doc_max_bytes=0","history.persistence=\"none\"","approval_policy=\"never\"",
                       "forced_login_method=\"chatgpt\"","model_reasoning_effort=\"low\"","web_search=\"disabled\"",

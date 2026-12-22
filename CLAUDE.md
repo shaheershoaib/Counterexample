@@ -1,5 +1,7 @@
 # Counterexample project facts
 
+When changing the signed-in Codex command, run `CHECK_CODEX_STARTUP=1 swift test --filter CodexReviewTests` on a Mac with Codex installed. This opens an empty isolated thread without submitting a turn. An obsolete disable flag can prevent both Live and the fallback from starting even if sign-in succeeds. Test Git folder reconnection separately with automatic project search, cancellation and an explicit review of the same turn.
+
 For spoken examples, check the exact control and pending decision against separate sources from the same revision. Run testScreenExamplePairsOnlyTheControlFromThatRevision in both arrival orders. Grade the opening and example separately. A short example that just repeats an existing input misses the decision. Keep opt-in provider trials fictional.
 
 When grading Live, hide the example first. Reversing the speaker's claim leaves the listener without a reason. In the fictional estimate test, the opening alone must convey the supported plan and access requirement. The named example should then show the unresolved choice. Check early and delayed evidence, including the final order of guidance in the submitted prompt.

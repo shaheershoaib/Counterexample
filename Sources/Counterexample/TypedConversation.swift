@@ -39,8 +39,14 @@ struct MeetingAI: View {
                     Button("Set up " + settings.provider.rawValue) { desk.showingSettings = true }
                 }
             }.font(.callout.weight(.medium))
-            if settings.liveEnabled && desk.folderAccess == .checking {
-                Text("Checking Git folder access…").font(.caption).foregroundStyle(.secondary)
+            if settings.liveEnabled && (desk.folderAccess == .unavailable || desk.folderAccess == .checking) {
+                HStack {
+                    if desk.folderAccess == .checking {
+                        Text("Checking Git folder access…").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Reconnect Git folder…") { desk.chooseWorkRoot() }
+                        .help("Choose the folder again. This pauses AI and keeps the transcript.")
+                }
             }
             if settings.canAdvise && !settings.liveEnabled {
                 Text(settings.provider == .apple ? "Review runs on this Mac." :
