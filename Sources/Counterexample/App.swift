@@ -215,12 +215,15 @@ final class Lifetime: NSObject, NSApplicationDelegate, NSWindowDelegate {
         update()
         monitor = Task { await desk.monitor() }
         desk.startHistory(.local(),buildID:Self.buildID())
+        desk.refreshLogin()
         let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "dev"
         if UserDefaults.standard.string(forKey:"lastIntroducedVersion") != version {
             UserDefaults.standard.set(version,forKey:"lastIntroducedVersion")
             DispatchQueue.main.async { [weak self] in self?.openPanel() }
         }
     }
+
+    func applicationDidBecomeActive(_ notification: Notification) { desk.refreshLogin() }
 
     private func showReminder(_ events: [Appointment]) {
         timeout?.cancel()
@@ -375,13 +378,19 @@ extension Desk {
         }
     }
 
+    // macOS answers this over XPC. Reading it while drawing the menu blocked every update during a call.
+    func refreshLogin() {
+        let read = loginStatus
+        Task { opensAtLogin = await Task.detached(operation:read).value }
+    }
+
     func toggleLogin() {
         do {
             let service = SMAppService.mainApp
             if service.status == .enabled { try service.unregister() }
             else { try service.register() }
             if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-            objectWillChange.send()
+            refreshLogin()
         } catch { feedback = "Check Login Items in System Settings to change startup." }
     }
 }

@@ -56,14 +56,14 @@ public struct Meeting {
     public var externalWork: Bool {
         if outsideScope { return true }
         let claim = exchange?.claim ?? cue?.trigger ?? ""
-        let recent = (exchange?.context ?? []) + liveContext
+        let recent = (exchange?.context ?? []) + turns.dropLast().suffix(min(5,max(0,sourceTurn - 1 - contextFloor))).map(\.text)
         return WorkEvidence.external(([claim] + recent + [turns.last?.text ?? ""]).joined(separator:"\n"))
     }
 
-    public mutating func asked(_ wording: String) {
-        guard let cue else { return }
+    public mutating func asked(_ wording: String, about earlier: String? = nil) {
+        guard let claim = earlier ?? exchange?.claim ?? cue?.trigger else { return }
         outsideScope = externalWork
-        exchange = Exchange(claim:exchange?.claim ?? cue.trigger,kind:exchange?.kind ?? cue.kind,
+        exchange = Exchange(claim:claim,kind:exchange?.kind ?? cue?.kind ?? "Claim",
                             question:wording,previous:Array((exchange?.context ?? context).suffix(5)),reply:nil)
         exchangeTurn = sourceTurn
         self.cue = nil
@@ -99,8 +99,53 @@ public struct Meeting {
         return match
     }
 
+    // Speech arrives in fragments. Join one speaker's unfinished sentence, never across a topic boundary.
+    private func statement(before offset: Int = 0, anyTopic: Bool = false) -> ArraySlice<Turn> {
+        let end = turns.count - offset
+        guard end > 0 else { return [] }
+        let last = turns[end - 1], floor = anyTopic ? 0 : max(0,turns.count - (sourceTurn - contextFloor))
+        var start = end - 1, size = last.text.count
+        while last.speaker != .typed, last.speaker != .replay, start > floor {
+            let prior = turns[start - 1]
+            size += prior.text.count + 1
+            guard prior.speaker == last.speaker, prior.voice == last.voice, size <= 400,
+                  !prior.text.contains(#/[.?!…]["'”’)]?$/#) else { break }
+            start -= 1
+        }
+        return turns[start..<end]
+    }
+
+    public func statement(endingAt id: UUID) -> String {
+        guard let i = turns.firstIndex(where:{ $0.id == id }) else { return "" }
+        return statement(before:turns.count - 1 - i,anyTopic:true).map(\.text).joined(separator:" ")
+    }
+
+    // Five entries reach the model. Fragments from one voice share an entry instead of using them up.
     public var liveContext: [String] {
-        turns.dropLast().suffix(min(5,max(0,sourceTurn - 1 - contextFloor))).map { $0.label(names) + ": " + $0.text }
+        let offset = cue == nil ? 0 : sourceTurn - cuePosition
+        let used = offset + statement(before:offset).count
+        var entries: [(label:String,text:String)] = []
+        for turn in turns.dropLast(used).suffix(max(0,sourceTurn - contextFloor - used)).reversed() {
+            let label = turn.label(names)
+            if let next = entries.last, next.label == label, turn.speaker != .typed, turn.speaker != .replay,
+               turn.text.count + next.text.count < 200 {
+                entries[entries.count - 1].text = turn.text + " " + next.text
+            } else if entries.count < 5 { entries.append((label,turn.text)) } else { break }
+        }
+        return entries.reversed().map { $0.label + ": " + $0.text }
+    }
+
+    private static func changesTopic(_ text: String) -> Bool {
+        ["new topic","moving on","separately","unrelated","switching gears"].contains(where:text.lowercased().hasPrefix)
+    }
+
+    // A correction or a new topic replaces the point under review. Other speech can wait for it.
+    public static func redirects(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return changesTopic(text) || lower.prefixMatch(of:#/(?:no|nope|not|wait|sorry|wrong)\b/#) != nil ||
+            lower.contains(#/\b(?:actually|instead|correction|scratch that|i meant|that(?:['’]s| is| was) (?:not|wrong))\b/#) ||
+            // A long sentence often contains a "not" without taking anything back.
+            (lower.split(whereSeparator:\.isWhitespace).count <= 6 && lower.contains(#/\b(?:not|never|changed|\w+n['’]t)\b/#))
     }
 
     private mutating func continueExchange(_ text: String, speaker: Speaker, wording: String?, advising: Bool) -> Bool {
@@ -119,6 +164,15 @@ public struct Meeting {
         let lower = text.lowercased()
         let topic = exchange?.kind ?? cue?.kind
         guard let topic, exchange?.resolved != true else { return false }
+        // The rest of an unfinished reply still belongs to that reply.
+        if advising, let open = exchange, open.reply != nil, exchangeTurn == sourceTurn - 1, statement().count > 1 {
+            let reply = statement().map(\.text).joined(separator:" ")
+            exchange = Exchange(claim:open.claim,kind:open.kind,question:open.question,previous:open.previous,reply:reply)
+            exchangeTurn = sourceTurn
+            cuePosition = sourceTurn
+            cue = Cue(kind:"Follow-up",question:"",hits:[],trigger:reply)
+            return true
+        }
         let waiting = exchange?.reply == nil && exchange != nil
         if waiting && sourceTurn - exchangeTurn > 10 { return false }
         if lower.wholeMatch(of:#/(?:ok(?:ay)?|thanks?|one (?:moment|second)|let me check|hang on|um+|uh+)[.!, ]*/#) != nil {
@@ -126,7 +180,7 @@ public struct Meeting {
         }
         let explanation = advising && Self.elaboration(text)
         guard (speaker != .you || explanation), (!lower.hasSuffix("?") || explanation),
-              !["new topic","moving on","separately","unrelated","switching gears"].contains(where:lower.hasPrefix) else { return false }
+              !Self.changesTopic(text) else { return false }
         let fresh = advising ? nil : coach.suggest(text,mode:mode)
         let prototype = !advising && topic == "Prototype estimate"
         let aboutEstimate = prototype && ["prototype","backend","endpoint","real api","production","mock","permission","ci ","pipeline","ui only","frontend","existing records"].contains(where:lower.contains)
@@ -201,12 +255,13 @@ public struct Meeting {
         if turns.count > 300 { turns.removeFirst() }
         if continueExchange(turn,speaker:speaker,wording:wording,advising:advising) { return }
         outsideScope = false
-        if exchange != nil || (advising && ["new topic","moving on","separately","unrelated","switching gears"].contains(where:turn.lowercased().hasPrefix)) {
+        if exchange != nil || (advising && Self.changesTopic(turn)) {
             contextFloor = sourceTurn - 1
             exchange = nil
             cue = nil
         }
         if advising {
+            let turn = statement().map(\.text).joined(separator:" ")
             guard turn != discarded else { return }
             let prior = Array(history.dropLast().suffix(priorCount()))
             guard speaker == .typed || turn.hasSuffix("?") || turn.split(whereSeparator:\.isWhitespace).count >= 4 ||
