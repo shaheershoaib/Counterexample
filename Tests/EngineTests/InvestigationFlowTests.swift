@@ -1922,6 +1922,36 @@ final class InvestigationFlowTests: XCTestCase {
         XCTAssertFalse(run.canRetryWork)
     }
 
+    func testReconnectingGitKeepsTheTurnAndWaitsForExplicitReview() async throws {
+        let desk = desk(), run = desk.models.live
+        let original = try XCTUnwrap(desk.workRoot)
+        var calls = 0
+        desk.probeFolder = { _ in false }
+        run.perform = { _,_,_,_ in calls += 1; return "PASS" }
+        desk.manual = true
+        desk.models.liveEnabled = true
+        desk.hear(generalization,speaker:.typed)
+        try await settle(run)
+        let turn = try XCTUnwrap(desk.meeting.turns.last)
+        XCTAssertEqual(desk.folderAccess,.unavailable)
+        XCTAssertTrue(run.sources.isEmpty)
+        XCTAssertTrue(run.limitation?.contains("Reconnect") == true)
+        desk.chooseWorkRoot { current in XCTAssertEqual(current,original); return nil }
+        XCTAssertEqual(desk.workRoot,original)
+        XCTAssertTrue(desk.models.liveEnabled)
+        desk.probeFolder = { $0 == original }
+        desk.chooseWorkRoot { $0 }
+        XCTAssertFalse(desk.models.liveEnabled)
+        XCTAssertEqual(desk.folderAccess,.idle)
+        XCTAssertEqual(calls,1)
+        desk.reviewLastTurn()
+        try await settle(run)
+        XCTAssertEqual(calls,2)
+        XCTAssertEqual(run.sources.count,facts.count)
+        XCTAssertEqual(desk.meeting.turns.map(\.id),[turn.id])
+        XCTAssertNil(desk.project)
+    }
+
     func testFolderProbeFollowsConsentAndScope() async throws {
         let desk = desk(), run = desk.models.live
         var probes = 0
