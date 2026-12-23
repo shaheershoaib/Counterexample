@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import Engine
-import ServiceManagement
 
 private struct FloatWindow: NSViewRepresentable {
     var pin: Bool
@@ -151,7 +150,7 @@ struct Workspace: View {
                 Button("Check calendar") { desk.surface = .live; desk.checkCalendar() }
                     .disabled(desk.checking || desk.example || desk.replaying || desk.ended)
                 Button(desk.localRoot == nil ? "Include local projects…" : "Disconnect local projects") { desk.chooseFolder() }
-                Toggle("Open at login",isOn:Binding(get:{ SMAppService.mainApp.status == .enabled },set:{ _ in desk.toggleLogin() }))
+                Toggle("Open at login",isOn:Binding(get:{ desk.opensAtLogin },set:{ _ in desk.toggleLogin() }))
                 Divider()
                 Button("Show Memory") { desk.surface = .memory }.keyboardShortcut("h",modifiers:[.command,.shift])
                 if desk.idle {
@@ -393,6 +392,8 @@ private struct Focus: View {
     let ink: Color
 
     var body: some View {
+        let live = settings.liveEnabled && !desk.example && !desk.replaying && !desk.ended
+        let points = live ? desk.suggestions : [], current = live ? desk.suggestion : nil
         VStack(alignment: .leading, spacing: 12) {
             if !desk.example && !desk.replaying && !desk.ended {
                 MeetingAI(desk:desk,settings:settings,run:run)
@@ -405,6 +406,8 @@ private struct Focus: View {
                          ? "Saved in Memory on this Mac." : "This conversation will clear when you choose Done.")
                         .foregroundStyle(.secondary)
                 }
+            } else if let current {
+                point(current)
             } else if run.quiet {
                 HStack {
                     Text("Ready for the next turn").foregroundStyle(.secondary)
@@ -412,31 +415,13 @@ private struct Focus: View {
                     Button("New topic") { desk.meeting.dismiss(); desk.refresh() }.controlSize(.small)
                 }
             } else if !run.answer.isEmpty {
-                if let line = run.spokenLine {
-                    let ask = run.question != nil
-                    VStack(alignment:.leading,spacing:6) {
-                        Label(run.prepared ? "Say why" : ask ? "Ask this" : "Say this",systemImage:"bubble.left")
-                            .font(.callout.weight(.semibold)).foregroundStyle(ink)
-                        Text(verbatim:line).font(.questionTitle).lineSpacing(2)
-                            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                    }
-                    HStack {
-                        Button(ask ? "Asked" : "Said") { desk.asked() }
-                            .help("Keep this point open for the reply")
-                        Button("Copy") { desk.copy(line) }.buttonStyle(.borderless)
-                        Spacer()
-                        Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
-                    }
-                }
                 if let turn = run.turnID, let advice = run.advice(for:turn) {
                     LiveSupport(advice:advice,copy:desk.copy).id(turn)
                 } else {
                     Text(verbatim:run.recommendation).font(.readingBody).lineSpacing(2)
                         .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 }
-                if run.spokenLine == nil {
-                    Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
-                }
+                Button("Dismiss") { desk.meeting.dismiss(); desk.refresh() }
             } else if settings.liveEnabled && (desk.meeting.cue != nil || desk.meeting.exchange?.reply != nil) {
                 if let trigger = desk.meeting.cue?.trigger {
                     Text(verbatim:trigger).lineLimit(3).foregroundStyle(.secondary)
@@ -526,12 +511,77 @@ private struct Focus: View {
                 }
             }
             AdvisorStatus(run:run,settings:settings)
+            EarlierSuggestions(desk:desk,points:points.filter { $0.id != current?.id })
             if !audio.partial.isEmpty {
                 Text(audio.partial).lineLimit(2).foregroundStyle(.secondary).font(.caption)
             }
         }
         .padding(.horizontal,24).padding(.vertical,18)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func point(_ point: Desk.Suggestion) -> some View {
+        let line = point.advice.line ?? "", ask = line.hasSuffix("?")
+        VStack(alignment:.leading,spacing:6) {
+            Label(point.advice.prepared ? "Say why" : ask ? "Ask this" : "Say this",systemImage:"bubble.left")
+                .font(.callout.weight(.semibold)).foregroundStyle(ink)
+            Text(verbatim:line).font(.questionTitle).lineSpacing(2)
+                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            if point.id != desk.meeting.turns.last?.id {
+                Text(verbatim:"After " + point.turn.label(desk.meeting.names) + ": " + point.claim)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).help(point.claim)
+            }
+        }
+        HStack {
+            Button(ask ? "Asked" : "Said") { desk.asked(point) }
+                .help("Keep this point open for the reply")
+            Button("Copy") { desk.copy(line) }.buttonStyle(.borderless)
+            Spacer()
+            Button("Dismiss") { desk.dismiss(point) }
+        }
+        LiveSupport(advice:point.advice,copy:desk.copy).id(point.id)
+    }
+}
+
+// The user can catch up on what was offered without the current point losing its place.
+private struct EarlierSuggestions: View {
+    let desk: Desk
+    let points: [Desk.Suggestion]
+    @State private var showingAll = false
+
+    var body: some View {
+        if !points.isEmpty {
+            VStack(alignment:.leading,spacing:8) {
+                Divider().padding(.vertical,4)
+                HStack {
+                    Text("Earlier suggestions").font(.callout.weight(.semibold))
+                    Spacer()
+                    if points.count > 3 {
+                        Button(showingAll ? "Show fewer" : "Show all \(points.count)") { showingAll.toggle() }
+                            .buttonStyle(.borderless).controlSize(.small)
+                    }
+                }
+                ForEach(showingAll ? points : Array(points.prefix(3))) { point in
+                    let line = point.advice.line ?? "", used = line.hasSuffix("?") ? "Asked" : "Said"
+                    HStack(alignment:.firstTextBaseline,spacing:10) {
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(verbatim:line).font(.readingBody).fixedSize(horizontal:false,vertical:true)
+                            Text(verbatim:"After " + point.turn.label(desk.meeting.names) + ": " + point.claim)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).help(point.claim)
+                        }.textSelection(.enabled)
+                        Spacer(minLength:4)
+                        if point.advice.raised {
+                            Label(used,systemImage:"checkmark").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Button(used) { desk.asked(point) }.controlSize(.small)
+                                .accessibilityLabel(used + ": " + line).help("Keep this point open for the reply")
+                        }
+                        Button { desk.copy(line) } label: { Image(systemName:"doc.on.doc") }
+                            .buttonStyle(.borderless).help("Copy").accessibilityLabel("Copy: " + line)
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 # Counterexample project facts
 
+For spoken Live, run SpokenMeetingTests. Ordinary speech must let a review finish, while a correction or new topic discards it. Check joined fragments, earlier suggestions and an unverified Git match beside a point from the conversation. Never read a system service while drawing Workspace. The login item status blocked the main thread for most of a call. `CHECK_SYNTHETIC_CUE=meeting swift test --filter testSignedInSpokenMeetingsWhenRequested` sends three fictional meetings through the signed-in Claude Code CLI. Compare lines offered, silence and rejected replies per arm. The CLI is not the app's API request, so treat it as a smoke test. `live point outcome=` in the log separates a pass, a repeat and a line without storing words.
+
 When changing the signed-in Codex command, run `CHECK_CODEX_STARTUP=1 swift test --filter CodexReviewTests` on a Mac with Codex installed. This opens an empty isolated thread without submitting a turn. An obsolete disable flag can prevent both Live and the fallback from starting even if sign-in succeeds. Test Git folder reconnection separately with automatic project search, cancellation and an explicit review of the same turn.
 
 For spoken examples, check the exact control and pending decision against separate sources from the same revision. Run testScreenExamplePairsOnlyTheControlFromThatRevision in both arrival orders. Grade the opening and example separately. A short example that just repeats an existing input misses the decision. Keep opt-in provider trials fictional.

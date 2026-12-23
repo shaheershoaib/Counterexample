@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 import Engine
 import UniformTypeIdentifiers
@@ -34,6 +35,8 @@ struct Occurrence: Hashable {
 @MainActor
 final class Desk: ObservableObject {
     let check = Investigation()
+    @Published var opensAtLogin = false
+    var loginStatus: @Sendable () -> Bool = { SMAppService.mainApp.status == .enabled }
     let models: ReviewSettings
     private let defaults: UserDefaults?
     @Published var workRoot: URL? {
@@ -98,6 +101,8 @@ final class Desk: ObservableObject {
             }
             self.prepareFolder()
         }
+        // Leave the finishing review's own update before starting the next one.
+        models.live.onIdle = { [weak self] in Task { @MainActor in self?.reviewNext() } }
         models.live.onWithdraw = { [weak self] in
             self?.preparation?.cancel()
             self?.preparation = nil
@@ -269,11 +274,12 @@ final class Desk: ObservableObject {
                 self.repositories == catalog && self.models.authorization == grant && self.externalWork == outside
         },heardQuestion:heard?.hasSuffix("?") == true ? heard : nil,
                               previousSuggestion:previousSuggestion ?? (meeting.wantsExplanation ? meeting.exchange?.question : nil),
+                              suggested:meeting.exchange == nil && meeting.cueTurn?.speaker != .typed ? suggestions.compactMap(\.advice.line) : [],
                               work:off ? nil : workLookup(context,project:project,live:true),turnID:turn,
                               passages:livePassages,valid:{ [weak self] in
             guard let self else { return false }
             return self.advising && self.session == token && self.current.project == scope &&
-                self.meeting.cueTurn?.id == turn && self.meeting.turns.last?.id == turn &&
+                self.liveTurn == turn &&
                 self.project == selected && self.holdContext == held && self.externalWork == outside
         })
     }
@@ -440,10 +446,61 @@ final class Desk: ObservableObject {
     enum Pane: String, CaseIterable {
         case evidence = "Evidence", transcript = "Transcript", saved = "Saved"
     }
-    var hasLiveSuggestion: Bool { meeting.cue != nil && !wording.isEmpty }
+    // Only a new line can bring the panel forward. Earlier ones wait in the list.
+    var hasLiveSuggestion: Bool {
+        meeting.cue != nil && !(example ? wording : advising ? models.live.spokenLine ?? "" : "").isEmpty
+    }
+
+    struct Suggestion: Identifiable {
+        let turn: Turn
+        let claim: String
+        let advice: TurnAdvice
+        var id: UUID { turn.id }
+    }
+
+    // Everything offered in this meeting, newest first. It clears with the review history.
+    var suggestions: [Suggestion] {
+        meeting.turns.reversed().compactMap { turn in
+            models.live.advice(for:turn.id).flatMap { $0.line == nil ? nil : Suggestion(turn:turn,claim:meeting.statement(endingAt:turn.id),advice:$0) }
+        }
+    }
+
+    // A spoken point stays up while later speech is reviewed, until it is used, corrected or well past.
+    var suggestion: Suggestion? {
+        let recent = Set(meeting.turns.suffix(8).filter { $0.speaker != .typed }.map(\.id))
+        return suggestions.first {
+            $0.id == models.live.turnID || (recent.contains($0.id) && !$0.advice.raised && !$0.advice.retired)
+        }
+    }
+
+    private var liveTurn: UUID?
+    private var liveStarted = Date.distantPast
+    // Most reviews finish in under eight seconds. After that, newer speech stops waiting for a stuck one.
+    var patience: TimeInterval = 10
+    private var reviewWaiting = false
+
+    private func reviewNext() {
+        guard reviewWaiting, advising, !models.live.busy else { return }
+        refresh(newTurn:true)
+    }
+
+    func asked(_ point: Suggestion) {
+        guard point.id != models.live.turnID, let line = point.advice.line else { asked(); return }
+        meeting.asked(line,about:point.claim)
+        models.live.raise(point.id)
+        refresh()
+    }
+
+    func dismiss(_ point: Suggestion) {
+        if point.id == models.live.turnID {
+            meeting.dismiss()
+            refresh()
+        }
+        models.live.retire(point.id)
+    }
 
     var wording: String {
-        if !example { return advising ? models.live.spokenLine ?? "" : "" }
+        if !example { return advising ? models.live.spokenLine ?? suggestion?.advice.line ?? "" : "" }
         if showAlternative, let alternative { return alternative }
         return meeting.cue?.question ?? ""
     }
@@ -504,13 +561,15 @@ final class Desk: ObservableObject {
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         if meeting.turns.isEmpty && client == nil { callStart = Date() }
         let old = meeting.cue?.id
-        let exchange = meeting.exchange?.id
+        let exchange = meeting.exchange?.id, open = meeting.exchange
+        // Ordinary speech lets the review in flight finish. The newest claim goes next.
+        let patient = models.live.busy && Date().timeIntervalSince(liveStarted) < patience && speaker != .typed && speaker != .replay && !Meeting.redirects(text)
         if let voice { nextVoice = max(nextVoice,voice + 1) }
         let preceding = meeting.turns.last?.id
-        let previousLine = models.live.spokenLine
+        let previous = suggestion
         meeting.hear(text,force:force,speaker:speaker,voice:voice,wording:wording,advising:advising)
-        if let previousLine, meeting.exchange?.id != exchange, meeting.exchange?.reply == nil,
-           meeting.exchange?.question != nil, !previousLine.isEmpty { models.live.cancel(raised:true) }
+        if let previous, meeting.exchange?.id != exchange, meeting.exchange?.reply == nil,
+           meeting.exchange?.question != nil { models.live.raise(previous.id) }
         models.live.prune(to:meeting.turns)
         if retaining && !example, let turn = meeting.turns.last {
             if current.turns.isEmpty {
@@ -521,11 +580,19 @@ final class Desk: ObservableObject {
             current.updated = Date()
         }
         inferProject(from:text)
-        if meeting.cue?.id == old, meeting.exchange?.id == exchange, models.live.busy,
-           meeting.turns.last?.id != models.live.turnID {
+        let changed = meeting.cue?.id != old || meeting.exchange?.id != exchange
+        let sameThread = open == nil ? meeting.exchange == nil :
+            open?.reply != nil && meeting.exchange?.claim == open?.claim && meeting.exchange?.question == open?.question
+        if patient, sameThread, models.live.busy {
+            reviewWaiting = reviewWaiting || changed
+            checkpoint()
+            return
+        }
+        if !changed, models.live.busy, meeting.turns.last?.id != models.live.turnID {
             models.live.cancel()
         }
-        if meeting.cue?.id != old || meeting.exchange?.id != exchange {
+        defer { if Meeting.redirects(text) || meeting.exchange?.id != exchange { models.live.retire() } }
+        if changed {
             if advising, meeting.directExplanation, let preceding, let turn = meeting.cueTurn?.id,
                models.live.explain(from:preceding,for:turn) {
                 refresh()
@@ -590,12 +657,15 @@ final class Desk: ObservableObject {
 
     func refresh(newTurn: Bool = false) {
         generation?.cancel()
+        reviewWaiting = false
         let advisor = models.live
         let awaitingReply = meeting.exchange != nil && meeting.exchange?.reply == nil
         if !awaitingReply && (newTurn || meeting.cue == nil) { advisor.cancel() }
         if advising && newTurn && (meeting.cue != nil || meeting.exchange?.reply != nil) {
             let topic = externalWork ? "" : workClaim
             let subject = meeting.prepareLiveEvidence(for:topic,projects:projects)
+            liveTurn = meeting.cueTurn?.id
+            liveStarted = Date()
             advisor.advise(models,preview:meetingPreview(automatic:true),material:currentAdvice(subject:subject))
         }
         showAlternative = false

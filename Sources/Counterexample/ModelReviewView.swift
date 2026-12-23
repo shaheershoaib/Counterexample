@@ -122,6 +122,7 @@ struct ReviewMaterial {
     var reuseAllowed: @MainActor () -> Bool = { false }
     var heardQuestion: String?
     var previousSuggestion: String?
+    var suggested: [String] = []
     var work: (() async -> WorkEvidence.Snapshot)?
     var turnID: UUID?
     var passages: [String] = []
@@ -142,6 +143,7 @@ struct TurnAdvice {
     let limitation: String?
     var status: String
     var raised = false
+    var retired = false
     var example: String?
     var prepared = false
     var investigation: LiveExample?
@@ -167,7 +169,10 @@ struct TurnAdvice {
 
 @MainActor
 final class ReviewRun: ObservableObject {
-    @Published private(set) var busy = false
+    @Published private(set) var busy = false {
+        didSet { if oldValue && !busy { onIdle?() } }
+    }
+    var onIdle: (() -> Void)?
     @Published private(set) var answer = ""
     @Published private(set) var quiet = false
     @Published private(set) var workTimedOut = false
@@ -264,6 +269,15 @@ final class ReviewRun: ObservableObject {
         cancel()
         history = [:]
         onWithdraw?()
+    }
+
+    func raise(_ id: UUID) {
+        if id == turnID { cancel(raised:true) } else { history[id]?.raised = true }
+    }
+
+    // Keep the words in the list without offering them as the current point.
+    func retire(_ id: UUID? = nil) {
+        for key in id.map({ [$0] }) ?? Array(history.keys) { history[key]?.retired = true }
     }
 
     func prune(to turns: [Turn]) {
@@ -470,7 +484,7 @@ final class ReviewRun: ObservableObject {
     private static func repeated(_ line: String, in material: ReviewMaterial) -> Bool {
         [material.heardQuestion,material.previousSuggestion].compactMap { $0 }.contains {
             ModelReview.repeatsLive(line,prior:$0)
-        }
+        } || material.suggested.contains { ModelReview.restates(line,prior:$0) }
     }
 
     private func promote(_ detail: LiveExample, for material: ReviewMaterial, started: Date) {
@@ -508,6 +522,7 @@ final class ReviewRun: ObservableObject {
         task = Task { [weak self,perform] in
             guard let self else { return }
             var extra: Task<LiveExample?,Never>?
+            var outcome = "none"
             defer {
                 extra?.cancel()
                 if !Task.isCancelled { investigationTask = nil; busy = false; lookingUpWork = false; checkingExample = false; earlier = nil }
@@ -723,7 +738,8 @@ final class ReviewRun: ObservableObject {
                     guard !settings.containsKey(in:result) else { throw ModelReview.Failure.sensitive }
                     let work = Set((0..<primaryCount).map { "[R\($0 + 1)]" })
                     if live {
-                        let advice = try ModelReview.liveAssessment(result,citations:citations,work:work.union(documentLabels))
+                        let advice = try ModelReview.liveAssessment(result,citations:citations,work:work.union(documentLabels),
+                                                                    provisional:changes.byLabel.isEmpty && documentLabels.isEmpty)
                         try changes.validate(advice.line,reason:advice.answer)
                         let repeated = advice.line.map { Self.repeated($0,in:material) } ?? false
                         line = repeated ? nil : advice.line
@@ -736,6 +752,7 @@ final class ReviewRun: ObservableObject {
                             reuseAllowed = material.reuseAllowed
                         }
                         quiet = result.isEmpty
+                        outcome = repeated ? "repeat" : line != nil ? "line" : quiet ? "pass" : "judgment"
                         Logger(subsystem:"local.counterexample.meetings",category:"review")
                             .info("live review ms=\(Int(-started.timeIntervalSinceNow * 1000)) requests=\(self.requests.count) gitTimeout=\(self.workTimedOut)")
                     } else {
@@ -768,8 +785,9 @@ final class ReviewRun: ObservableObject {
                         }
                         quiet = answer.isEmpty
                     }
+                    // Content-free. Notices outlast a meeting, so a quiet one can be explained afterwards.
                     Logger(subsystem:"local.counterexample.meetings",category:"review")
-                        .info("live point ms=\(self.firstLineMS ?? 0) total_ms=\(Int(-started.timeIntervalSinceNow * 1000)) example=\(self.investigation != nil)")
+                        .notice("live point outcome=\(outcome,privacy:.public) ms=\(self.firstLineMS ?? 0) total_ms=\(Int(-started.timeIntervalSinceNow * 1000)) example=\(self.investigation != nil)")
                 }
             } catch is CancellationError {
                 if !Task.isCancelled { cancel() }
